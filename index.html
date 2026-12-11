@@ -277,7 +277,7 @@ function ringPass(r,front){let bands=[[1.24,1.49,.13],[1.52,1.95,.48],[2.03,2.27
 function blackDisk(r,f){g.save();g.rotate(-.17);for(let pass of [0,1]){if(pass){g.fillStyle='#000';g.beginPath();g.arc(0,0,r,0,tau);g.fill()}for(let i=0;i<2400;i++){let u=rand(i+20),a=rand(i+400)*tau+f*(2.8-u*1.7),rr=r*(1.08+u*1.65);if((Math.sin(a)>0)!==!!pass)continue;let x=rr*Math.cos(a),y=rr*Math.sin(a)*.24;g.globalAlpha=(.12+.65*(1-u))*(.45+.55*(.5+.5*Math.cos(a)));g.fillStyle=u<.2?'#fff0c6':u<.6?'#e7a15a':'#9c4827';g.fillRect(x,y,Math.max(1,r*.014),Math.max(1,r*.008));if(!pass&&u<.38)g.fillRect(x*.85,Math.sin(a)*rr*.84,Math.max(1,r*.012),Math.max(1,r*.009))}g.globalAlpha=1}g.restore()}
 // Three.js cinematic scene: actual perspective camera, textured geometry and directional illumination.
 let cinematic3D=null,threeFailed=false;
-import('https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js').then(T=>{cinematic3D={T};if(!preparing)draw()}).catch(()=>{threeFailed=true});
+import('https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js').then(T=>{window.rockyThree=T;cinematic3D={T};if(!preparing)draw()}).catch(()=>{threeFailed=true});
 function flightSpin(name){return $('flyLoop').checked?loopSpin(name,'flySpin',duration()):spinRate(name,'flySpin')}function renderCinema3D(path,W,H,f,bg){
 if(!cinematic3D||threeFailed)return false;
 try{
