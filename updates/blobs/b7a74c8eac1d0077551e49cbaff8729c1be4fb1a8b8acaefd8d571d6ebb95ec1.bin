@@ -1,0 +1,276 @@
+# name, family, movement, suggested edit, start/end (heading, elevation, distance), focus
+SHOTS=[
+('Orbit','Original','Original animated camera circles Shuttle Two.','Opening credits'),
+('Approach','Original','Move from the rear quarter toward the door side.','Introduce the crew'),
+('Broadside','Original','Glide parallel to the windows from tail toward nose.','Show the Serenity logo'),
+('Climb','Original','Rise from below the cab to a high rear angle.','Begin the climb'),
+('Departure','Original','Pull away diagonally off the front corner.','End a journey'),
+('Earth only','Original','Pan across Earth with the shuttle hidden.','Narration background · MP4 only')]
+def add(group,rows):
+ for row in rows: SHOTS.append((row[0],group,*row[1:]))
+add('Arrivals',[
+('Straight ahead','Push directly toward the windshield.','Welcome aboard',(0,3,34),(0,3,12)),
+('Nose reveal','Swing from the door side to a head-on view.','Introduce the shuttle',(-82,8,19),(0,6,14)),
+('Cab flyby','Cross the nose from one front corner to the other.','Fast transition',(-56,0,14),(56,6,14)),
+('High approach','Descend toward the cab from overhead.','Arrival cue',(25,68,27),(15,6,14)),
+('Low approach','Rise from beneath the front bumper to windshield level.','Dramatic entrance',(-20,-32,20),(-5,4,12)),
+('Distant arrival','Close from a tiny silhouette to a full side view.','Return from deep space',(-105,18,68),(-76,4,16))])
+add('Flybys',[
+('Passenger pass','Travel along the opposite windows from nose to tail.','Crew introduction',(48,4,16),(137,4,17)),
+('Horizon sweep','Sweep past the doors with Earth behind the shuttle.','Travel montage',(-142,28,21),(-73,19,18)),
+('Half orbit','Circle from the nose past the doors to the engines.','Scene change',(0,12,19),(-180,12,19)),
+('Reverse orbit','Circle from the engines past the opposite windows to the nose.','Reverse the flight direction',(180,17,20),(0,10,18)),
+('Underpass','Dip below the side and sweep under the chassis.','Reveal the wheels',(-90,-10,19),(-90,-82,23)),
+('Roof pass','Skim above the roof from back to front.','Show rooftop equipment',(-167,53,19),(-12,56,19))])
+add('Overhead',[
+('Birds eye','Rise from a door-side view to nearly straight above.','Explain the layout',(-90,15,17),(-90,88,17)),
+('Vertical dive','Drop toward the roof while looking straight down.','Cut to cockpit',(-90,89,39),(-90,89,13)),
+('Spiral ascent','Climb and spiral away over the engines.','Leave orbit',(-42,18,16),(-218,78,35)),
+('Satellite track','Drift across the roof at high altitude.','Quiet narration',(-121,69,30),(-59,69,30)),
+('Earth backdrop','Settle behind the shuttle with Earth filling the background.','Coming home',(-157,52,24),(-126,43,18)),
+('Over the bow','Move from high above the nose down to the opposite side.','Reveal the windows',(5,75,23),(86,9,16))])
+add('Close-ups',[
+('Serenity lettering','Move closer to the emblem below the side windows.','Serenity identification',(-97,2,9),(-90,0,5),(-.85,-1.39,1.59)),
+('Window glide','Slide across the row of dark windows.','Cut to a cabin scene',(-115,1,7),(-67,1,7),(-.92,-1.4,2.3)),
+('Windshield','Push in on the front glass from a slight angle.','Pilot introduction',(-27,9,9),(0,4,6),(3,0,2)),
+('Engine inspection','Swing around the nearest rear engine.','Explain thrust',(-101,8,8),(-157,16,7),(-3.9,-1.35,1.3)),
+('Landing gear','Track low along the front wheel and fender.','Prepare for touchdown',(-118,1,6),(-63,5,5),(2.59,-1.4,.76)),
+('Roof hardware','Move in on the roof equipment from above.','Communications cue',(-135,42,11),(-73,32,8),(0,0,3.3))])
+add('Departures',[
+('Chase camera','Follow directly behind the engines and close the gap.','Begin pursuit',(180,10,27),(180,4,14)),
+('Ignition','Back away from the exhaust to reveal the whole rear.','Engine start',(-168,10,11),(-180,6,24)),
+('Break away','Pull rapidly back from a three-quarter side view.','Jump to deep space',(-118,14,15),(-146,26,65)),
+('Closing credits','Slow retreat with the shuttle centered against Earth.','End credits',(-126,42,22),(-126,42,52)),
+('Bank away','Swing past the tail while dropping below the engines.','Change course',(135,26,17),(215,-18,20)),
+('Last look','Widen from the Serenity side to a distant front view.','Episode sign-off',(-90,2,14),(-24,23,45))])
+BY_NAME={r[0]:r for r in SHOTS}
+def position(row,u):
+ import math
+ t=u*u*(3-2*u)
+ az,el,r=[a+(b-a)*t for a,b in zip(row[4],row[5])]
+ a,e=map(math.radians,(az,el))
+ target=row[6] if len(row)>6 else (0,0,1.55)
+ return tuple(x+r*v for x,v in zip(target,(math.cos(a)*math.cos(e),math.sin(a)*math.cos(e),math.sin(e)))),target
+WORLDS=['Mercury','Venus','Earth','Mars','Jupiter','Saturn','Uranus','Neptune','Solar System']
+add('Solar System',[
+('Mercury','Sweep past a cratered crescent as the shuttle crosses the rocky limb.','The innermost planet'),
+('Venus','Descend across a golden cloud deck with the shuttle in front.','Introduce the atmosphere'),
+('Earth','Pass the blue horizon as cloud cover turns above the oceans.','Return to Earth'),
+('Mars','Rise past the rust-colored surface and the deep canyons.','Begin a Mars expedition'),
+('Jupiter','Track across the cloud belts and Great Red Spot.','Gas giant weather'),
+('Saturn','Glide across the tilted rings and the shadowed globe.','Explain the ring system'),
+('Uranus','Bank past a pale cyan planet with nearly vertical, faint rings.','Show the sideways tilt'),
+('Neptune','Travel past blue storm bands toward the edge of the system.','The outermost planet'),
+('Solar System','Pull back from the Sun to reveal all eight planets on moving orbits.','System overview · sizes, distances and motion compressed')])
+BY_NAME.update({r[0]:r for r in SHOTS[-9:]})
+WORLDS.append('Sun')
+SHOTS.append(('Sun','Solar System','Glide across the rotating Sun as glowing plasma arches rise above its edge.','Solar activity and the start of a mission · time compressed'))
+BY_NAME['Sun']=SHOTS[-1]
+LOOPS={}
+for subject in ['Sun',*WORLDS[:8],'Solar System','Star drift','Starlight tunnel']:
+ name=subject+' loop'
+ LOOPS[name]=subject
+ move={'Sun':'A gentle camera drift follows rolling plasma and pulsing prominences.','Solar System':'The camera drifts around the Sun and all eight orbit paths. Sizes and spacing are compressed.','Star drift':'Layers of stars drift sideways across a dark sky.','Starlight tunnel':'Fly forward through a continuous field of stars.'}.get(subject,'A full 360° rotation reveals every longitude of '+subject+' during the 12-second loop.')
+ SHOTS.append((name,'Looping Backgrounds',move,'12-second loop · no text or shuttle'))
+ BY_NAME[name]=SHOTS[-1]
+def shot_seconds(angle):
+ if angle in JASON_FACE_SHOTS:return JASON_FACE_SHOTS[angle][1]
+ if angle in ORBIT_SHOTS:return ORBIT_SHOTS[angle][1]
+ return 13 if angle=='Commander Jason agree gesture' else 12 if angle in LOOPS else 6
+def frame_count(cfg,preset):
+ import math
+ seconds=cfg.get('duration',shot_seconds(cfg.get('angle'))) if jason_talking(cfg.get('angle')) or cfg.get('angle') in DIRECTOR_SHOTS else shot_seconds(cfg.get('angle'))
+ if preset=='draft':return max(1,math.ceil(min(2.,seconds)*6))
+ return math.ceil(seconds*(cfg.get('fps') or (12 if preset=='preview' else 24)))
+LOGOS={}
+for title,file in [('Chrome Red Orbit','Red-Orbit.blend'),('Black Hole Rocket','Black-Hole.blend')]:
+ for mode in ('reveal','loop'):
+  name=title+' '+mode
+  LOGOS[name]=file
+  if mode=='loop':LOOPS[name]=title
+  SHOTS.append((name,'3D Logos','Turn from an edge view and settle facing the camera.' if mode=='reveal' else 'Rock gently through the studio lights and return to the starting angle.','6-second opener' if mode=='reveal' else '12-second seamless logo loop'))
+  BY_NAME[name]=SHOTS[-1]
+
+add('Transparent shuttle passes',[
+('Shuttle toward camera','Head-on approach from deep space to a large windshield view.','Transparent compositing',(0,3,75),(0,3,8)),
+('Shuttle away from camera','Rear view recedes from near the camera into deep space.','Transparent compositing',(180,6,11),(180,6,85)),
+('Shuttle nose fly-through','Approach from a front quarter and pass close to the camera.','Transparent compositing',(-22,5,65),(-28,5,8)),
+('Shuttle rear pull-away','Rear three-quarter view shrinks rapidly into distance.','Transparent compositing',(-145,9,13),(-145,9,80))])
+CHARACTERS={}
+for name,move,use in [
+ ('Commander Jason full body','Slow camera arc around the full spacesuit.','Character introduction'),
+ ('Commander Jason portrait','Close-up camera drift across the face.','Narration'),
+ ('Commander Jason turntable','Full 360-degree character turn.','Character inspection'),
+ ('Commander Jason floating left to right','Drift across the screen in weightlessness.','Transparent space overlay'),
+ ('Commander Jason floating right to left','Drift across the screen in the opposite direction.','Transparent space overlay'),
+ ('Commander Jason toward camera','Float from a distant figure toward the viewer.','Transparent space overlay'),
+ ('Commander Jason away from camera','Drift away into the distance.','Transparent space overlay'),
+ ('Commander Jason enters Shuttle Two','Approach the side entry and disappear into the shuttle.','Boarding shot'),
+ ('Commander Jason exits Shuttle Two','Walk out of the side entry using the supplied walk animation.','Departure shot'),
+ ('Commander Jason waving','Raise a gloved hand and wave toward the audience.','Welcome and farewell'),
+ ('Commander Jason agree gesture','Play the complete 13-second gesture from the supplied animation package.','Narration and agreement'),
+ ('Commander Jason walking','Walk across the frame using the supplied walk cycle.','Mission montage'),
+ ('Commander Jason running','Run across the frame using the supplied run cycle.','Urgent mission montage'),
+ ('Commander Jason zero-gravity idle','Drift gently with relaxed arms and bent legs.','Spacewalk and transparent overlay'),
+ ('Commander Jason salute','Raise one hand in a commander’s salute.','Mission sign-off'),
+ ('Commander Jason pointing','Point outward to introduce an object or a title.','Educational overlay')]:
+
+ name=str(name);CHARACTERS[name]='Commander-Jason-Rigged.blend';SHOTS.append((name,'Commander Jason',move,use))
+BY_NAME.update({r[0]:r for r in SHOTS})
+BUS_CHARACTER={'Commander Jason enters Shuttle Two','Commander Jason exits Shuttle Two'}
+PASS_SHOTS={r[0] for r in SHOTS if r[1]=='Transparent shuttle passes'}
+EARTH_FLIGHTS={'Shuttle leaving Earth','Shuttle arriving at Earth'}
+for name,move,use in [
+ ('Shuttle leaving Earth','Shuttle Two accelerates away from the blue planet; the tracking camera widens as Earth recedes.','Opening a new mission'),
+ ('Shuttle arriving at Earth','Shuttle Two approaches the blue planet from deep space; Earth grows as the shuttle settles into orbit.','Returning home to Serenity'),
+]:
+ SHOTS.append((name,'Earth missions',move,use))
+ BY_NAME[name]=SHOTS[-1]
+BACKDROPS=('None','Sun',*WORLDS[:8],'Solar System')
+HEADWEAR=('Bare head','Helmet')
+def shuttle_shot(angle):
+ return angle in BY_NAME and angle not in LOOPS and angle not in LOGOS and angle not in CHARACTERS and angle not in EARTH_FLIGHTS and angle not in PLANET_FLYBYS and angle not in DEEP_SPACE_SHOTS and angle not in ORBIT_SHOTS and angle not in JASON_FACE_SHOTS and angle not in ('Earth only','Solar System')
+
+# Planet flybys are distinct authored camera profiles, not variations of a single
+# zoom. Each body gets eleven clean shots and four Shuttle Two encounters.
+FLYBY_PROFILES=(
+ ('limb','Close limb skim','Skim the curved horizon at low altitude; surface detail scrolls beneath the camera.',False),
+ ('equator','Equatorial flyby','Sweep across the middle latitudes from one side of the globe to the other.',False),
+ ('polar','Pole-to-pole pass','Travel from the southern hemisphere over the northern polar region.',False),
+ ('day','Day-side orbital arc','Track across the illuminated face on a broad orbital arc.',False),
+ ('terminator','Terminator crossing','Follow the transition between the sunlit surface and the night side.',False),
+ ('crescent','Crescent reveal','Swing from the dark hemisphere to reveal a dramatic crescent.',False),
+ ('approach','Deep-space approach','Begin far away and close in toward the globe.',False),
+ ('pullaway','Deep-space pullaway','Retreat from a close view to a distant full-planet composition.',False),
+ ('rise','Horizon rise','Reveal the curved horizon, then tilt down toward the globe.',False),
+ ('overhead','High-latitude orbit','Circle above the northern hemisphere with a high camera angle.',False),
+ ('under','Low-angle flyby','Sweep under the planet from a low camera angle.',False),
+ ('ship_arrive','Shuttle arrival','Shuttle Two descends toward the planet while the globe grows in the background.',True),
+ ('ship_depart','Shuttle departure','Shuttle Two climbs away on a widening orbital transfer.',True),
+ ('ship_side','Shuttle broadside pass','Track the shuttle in profile as it sweeps across the planetary limb.',True),
+ ('ship_chase','Shuttle rear chase','Follow the glowing engines from a rear three-quarter angle around the globe.',True),
+)
+SUN_NAMES={
+ 'limb':('Prominence close pass','Skim the glowing solar limb with arching plasma prominences.'),
+ 'equator':('Photosphere flyby','Sweep across the turbulent photosphere and active regions.'),
+ 'day':('Solar surface arc','Track over the brilliant solar surface on a wide arc.'),
+ 'terminator':('Active-region sweep','Glide across another longitude to reveal different plasma arcs.'),
+ 'crescent':('Glowing limb reveal','Swing across a close solar edge and reveal more of the photosphere.'),
+ 'rise':('Solar horizon rise','Rise over a glowing solar limb, then reveal the turbulent photosphere.'),
+}
+RING_NAMES={
+ 'Saturn':{'limb':('Ring-edge flyby','Skim the outer ring edge at a shallow viewing angle.'),
+           'overhead':('Rings from above','Arc over the tilted ring system and reveal the concentric bands.'),
+           'under':('Below the rings','Glide beneath Saturn and the ring plane.')},
+ 'Uranus':{'limb':('Tilted-ring flyby','Skim the steeply tilted ring system from an oblique angle.'),
+           'overhead':('Polar rings','Circle above Uranus and reveal its dramatically tilted rings.'),
+           'under':('Below the tilted rings','Cross below the pale cyan globe and its tilted rings.')}
+}
+PLANET_FLYBYS={}
+for body in ('Sun',*WORLDS[:8]):
+ for key,title,description,ship in FLYBY_PROFILES:
+  title,description=(SUN_NAMES.get(key,(title,description)) if body=='Sun' else RING_NAMES.get(body,{}).get(key,(title,description)))
+  name=f'{body} · {title}'
+  PLANET_FLYBYS[name]=(body,key,ship)
+  SHOTS.append((name,f'{body} flybys',description,'Shuttle Two encounter' if ship else 'Planet-only cinematic'))
+  BY_NAME[name]=SHOTS[-1]
+
+# Deep-space events: purpose-built black-hole and stellar explosion scenes.
+DEEP_SPACE_SHOTS={}
+for name,group,key,move,use in [
+ ('Black hole · Gravitational lensing reveal','Black holes','reveal','Push through deep space toward a lensed, turbulent accretion disk.','Black hole introduction'),
+ ('Black hole · Edge-on flyby','Black holes','edge','Sweep just above the accretion plane; the far disk appears bent over and under the shadow.','Gravitational lensing'),
+ ('Black hole · Orbital arc','Black holes','orbit','Change viewing inclination from low to high and watch the luminous disk reshape.','Black hole anatomy'),
+ ('Black hole · Face-on dive','Black holes','face','Approach from above the disk, revealing spiraling hot gas.','Accretion disk'),
+ ('Black hole · Photon ring close-up','Black holes','photon','Close in on the narrow lensed images surrounding the shadow.','Extreme gravity'),
+ ('Black hole · Blue-white accretion disk','Black holes','blue','Track across an intensely hot blue-white disk with redshifted outer gas.','Hot accretion flow'),
+ ('Black hole · Shuttle encounter','Black holes','ship','Shuttle Two crosses the foreground of a massive lensed disk.','Serenity space adventure'),
+ ('Black hole · Accretion disk loop','Black holes','loop','A seamless 12-second disk animation with continuously orbiting plasma.','Looping background'),
+ ('Supernova · Stellar collapse and explosion','Supernova explosions','burst','The star contracts, flashes and erupts into a rapidly expanding turbulent shell.','Core-collapse illustration'),
+ ('Supernova · Wide shockwave expansion','Supernova explosions','wide','A distant view follows asymmetric blast waves and expanding gas.','Stellar explosion overview'),
+ ('Supernova · Close ejecta flyby','Supernova explosions','close','Track past the hot, expanding filaments and illuminated ejecta.','Explosive stellar debris'),
+ ('Supernova · Remnant reveal','Supernova explosions','remnant','Pull back from a luminous, turbulent remnant as a layered shell expands and cools.','Supernova aftermath'),
+ ('Supernova · Shuttle witness','Supernova explosions','shipburst','Shuttle Two watches a distant star explode and expand from a safe illustrative viewpoint.','Serenity space adventure'),
+]:
+ DEEP_SPACE_SHOTS[name]=(group,key)
+ SHOTS.append((name,group,move,use));BY_NAME[name]=SHOTS[-1]
+ if key=='loop':LOOPS[name]='Black hole'
+
+# Orbit: original textured companion rig, Meshy motion clips and custom scenes.
+ORBIT_SHOTS={}
+for key,title,seconds,description,use in [
+ ('dance','Dancing',5,'Orbit performs your original Meshy dance.','Happy dance / reaction'),
+ ('cute','Being adorable',5,'Your original Meshy adorable animation, with affectionate amber antennae.','Character reaction'),
+ ('walk','Walking across screen',6,'Orbit walks across the composition using the Meshy walk cycle.','Transparent character overlay'),
+ ('run','Running across screen',6,'Orbit runs with the Meshy running motion.','Transparent character overlay'),
+ ('idle','Happy idle',6,'Gentle breathing, ear twitches and a little head tilt.','Safe and loved'),
+ ('wave','Hello',6,'A friendly little wave and head tilt.','Greeting'),
+ ('snack','Snack time',6,'Orbit holds a snack and bobs his head, with glowing antennae.','Feeding reaction'),
+ ('rest','Resting',6,'A relaxed head tilt and gentle ear movement, warm antennae.','Quiet companion moment'),
+ ('floatlr','Floating left to right',6,'Weightless sideways drift with a gentle tumble.','Space composite'),
+ ('floatrl','Floating right to left',6,'Weightless drift in the opposite screen direction.','Space composite'),
+ ('approach','Floating toward camera',6,'Orbit drifts closer, growing in frame.','Space composite'),
+ ('away','Floating away from camera',6,'Orbit drifts away from the camera.','Space composite'),
+ ('turn','360° turntable',6,'A complete rotation of the spotted red character.','Character reveal'),
+ ('portrait','Close-up reaction',6,'A close-up of the big eyes, ears and softly glowing antennae.','Reaction insert'),
+ ('rescue','Asteroid discovery',8,'Orbit waits on a small rugged asteroid, then glows as he feels safe.','The Sun episode rescue'),
+]:
+ name='Orbit · '+title
+ ORBIT_SHOTS[name]=(key,seconds)
+ SHOTS.append((name,'Orbit',description,use));BY_NAME[name]=SHOTS[-1]
+
+# Six original nonverbal vocal reactions, four seconds apiece.
+ORBIT_VOICES={}
+for key,title,desc,use in [
+ ('greeting','Greeting chirps','Orbit gives a greeting chirp with a tiny wave and synced mouth.','Voice reaction · hello'),
+ ('happy','Happy squeaks','A joyful expressive squeak-trill with a bouncing smile.','Voice reaction · happy'),
+ ('curious','Curious trill','A questioning coo, rounded mouth and curious head tilt.','Voice reaction · curiosity'),
+ ('snack','Snack munch','Orbit chews and makes little satisfied noises. His antennae glow while he eats.','Voice reaction · eating'),
+ ('startled','Startled squeak','A startled little squeak and uncertain expression. His lights go dark.','Voice reaction · surprised'),
+ ('sleepy','Sleepy purr','Orbit settles, coos and closes his eyelids as he feels safe.','Voice reaction · resting')
+]:
+ name='Orbit · '+title
+ ORBIT_SHOTS[name]=('voice_'+key,4)
+ ORBIT_VOICES[name]=key
+ SHOTS.append((name,'Orbit',desc,use));BY_NAME[name]=SHOTS[-1]
+
+# Separate facial master keeps the approved flight rig and all prior shots intact.
+JASON_FACE_SHOTS={}
+for key,title,seconds,move,use in [
+ ('talk','Talking close-up',6,'Front-facing close-up with expressive brows, eyes and speech-synced mouth.','Typed dialogue · voice included'),
+ ('talk3q','Talking three-quarter',6,'Three-quarter portrait with head turns and expressive mouth.','Typed dialogue · voice included'),
+ ('talkhands','Talking with hand gestures',6,'Waist-up talking shot with selectable expression and hand gestures.','Typed dialogue · voice included'),
+ ('reaction','Expression close-up',6,'Silent expressive portrait with natural blinks and head movement.','Reaction insert · no dialogue'),
+ ('gesture','Hand gesture',6,'Silent waist-up shot with individual finger curls and hand gestures.','Wave, point, thumbs up or open palm'),
+]:
+ name='Commander Jason · '+title
+ JASON_FACE_SHOTS[name]=(key,seconds)
+ SHOTS.append((name,'Commander Jason',move,use));BY_NAME[name]=SHOTS[-1]
+JASON_EMOTIONS=('Auto','Neutral','Happy','Excited','Concerned','Surprised','Annoyed','Serious','Sad','Curious')
+JASON_GESTURES=('Natural','None','Wave','Open palms','Point','Thumbs up')
+def jason_talking(angle):return angle=='Orbit · Dialogue Director' or (angle in JASON_FACE_SHOTS and JASON_FACE_SHOTS[angle][0].startswith('talk'))
+
+# Additional companion compositions, distinct cameras and cozy sleeping poses.
+DUO_SHOTS={}
+for key,title,description,use in [
+ ('sleep_blankets','Sleeping on blankets','Orbit curls up on layered soft blankets, eyes closed and antennae gently glowing.','Cozy rest insert'),
+ ('sleep_plain','Sleeping without blankets','Side-lying curled sleep on a clean background, eyes closed.','Transparent sleeping overlay'),
+ ('duo_hold','Jason holding Orbit','Commander Jason cradles Orbit with both arms in a waist-up portrait.','Affectionate companion shot'),
+ ('duo_close','Close-up with Jason','Three-quarter close shot of Commander Jason holding Orbit, with gentle expressions.','Friendship close-up'),
+]:
+ name='Orbit · '+title
+ ORBIT_SHOTS[name]=(key,6)
+ if key.startswith('duo'):DUO_SHOTS[name]=key
+ SHOTS.append((name,'Orbit',description,use));BY_NAME[name]=SHOTS[-1]
+
+DIRECTOR_SHOTS={'Orbit · Character Director','Orbit · Dialogue Director'}
+LOOP_ORBIT={'Orbit · Happy idle','Orbit · Resting','Orbit · Sleeping on blankets','Orbit · Sleeping without blankets','Orbit · 360° turntable','Orbit · Weightless idle loop'}
+for key,title,desc,use in [
+ ('duo_direct','Character Director','Direct Jason and Orbit together with independent emotions, pose, action and camera.','Custom companion scene'),
+ ('duo_dialogue','Dialogue Director','Script Jason, Mission Control and Orbit’s original chirps in a timed conversation.','Offline dialogue scene'),
+ ('floatidle','Weightless idle loop','Orbit drifts and gently rolls in place, looping continuously.','Seamless space overlay'),
+]:
+ name='Orbit · '+title
+ ORBIT_SHOTS[name]=(key,6)
+ if key.startswith('duo'):DUO_SHOTS[name]=key
+ SHOTS.append((name,'Orbit',desc,use));BY_NAME[name]=SHOTS[-1]

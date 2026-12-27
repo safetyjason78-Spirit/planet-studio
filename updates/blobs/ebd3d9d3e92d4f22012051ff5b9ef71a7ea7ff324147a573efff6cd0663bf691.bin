@@ -1,0 +1,75 @@
+Space With Jason • Mission Control 4.0
+Windows workstation update
+
+Finish or stop active renders first. Close the old Render Hub console.
+Extract the complete folder to a new location on LivingRoomPC. Keep the old folder as a backup.
+Before first launch, run Import-Previous.cmd and select the old folder containing hub.py. It copies missing data only.
+To keep the same pairing manually and work, copy the existing pairing.json file, renders folder and queue.json into the new folder while both hubs are closed. Keep these files private.
+Double-click Render-Hub.cmd. Keep Blender installed. Leave Tailscale Serve unchanged.
+Open the usual private URL or the updated web app on the iPad. If prompted, pair using the new console code. Test a 720p Orbit before selecting higher resolutions.
+Once verified, run Update-Startup.cmd to start at Windows sign-in. Keep Windows awake during jobs.
+Rollback by stopping the new hub and starting the previous one. Restore its startup shortcut if needed.
+
+In Space Animations, choose the Planets filter or search for Polar crossing.
+In Bus 2 or Pilot Creator, choose a destination and press Full flight. Take off starts at the selected location. Land ends there. For a return, choose Serenity and set departure.
+Pilot Creator's illustrated portrait samples hair and skin from a centered photo. Adjust features manually, use the portrait, then save a named participant. The illustration is 2D. Keep permission-based participant files private.
+
+PC Cinema renders six-second Blender shots. Device animations use their existing exporters. The PC dashboard only shows available sensors. Windows GPU figures show the busiest reported engine. Temperatures require compatible running LibreHardwareMonitor sensors.
+PC artwork uploads support private JPEG and PNG files up to 6 MB. The artwork folder and trash are stored beside hub.py. Restore a trashed render by moving its folder back to renders while the hub is stopped.
+MP4 is always included. PNG ZIP and MOV use transparent shuttle backgrounds. MOV requires ffmpeg.exe on PATH before starting the hub. Earth only uses MP4. 8K and 60 fps are experimental and require substantial memory and disk space. Use preview quality first. Interrupted jobs retry from saved frames on restart. Use Stop to keep frames for manual resume.
+
+4.5.1: Delete unfinished jobs after confirmation; completed exports are protected. Shuttle background: None, planets, Sun, Solar System or backed-up 2D asset. Transparent shuttle passes default to PNG ZIP; choose ProRes MOV if FFmpeg is installed. Commander Jason is an original editable character prototype based on the approved iPad art, with hat, bare head and helmet. Character shots include floating, toward/away and staged boarding/exiting. Asset Library > Back up asset library to PC stores image copies in %USERPROFILE%\Space With Jason\asset-backup. No arbitrary PC folder access needed. Backups are deduplicated by content; original files are preserved. Back up on each device to include its uploaded assets.
+
+The two approved Commander Jason concept images are included privately in references. The .blend is editable and packed with its logo texture. The character is a first-pass stylized model, not an exact photorealistic reconstruction.
+
+4.5.1: Rebuilt Commander Jason character — model uses reference-matched full-volume geometry, packed portrait/suit textures and articulated skeleton. In 4.5.1, hat, bare head and helmet were selectable. 4.5.0 character jobs already paused use the legacy model to preserve frame continuity. Start a new render to use the rebuilt character.
+
+Planet loops: all eight individual planet backgrounds (plus the Sun) make one seamless full rotation in 12 seconds. This is time-compressed for visibility, not real rotation speed. Previously paused jobs retain their original motion.
+
+4.5.2: Commander Jason now has a four-view photo-referenced reconstructed head, short silver hair and beard, and only Without helmet / With helmet choices. Existing suit, shot library and full 360-degree planet loops retained. The new model embeds your supplied photos in the private render hub only; not a calibrated photogrammetry scan. Older paused 4.5.0 / 4.5.1 renders retain their original scenes for frame continuity. Create a new render for the updated head.
+
+4.5.3: Serenity lunar EVA suit. Complete curved front visor, closed rear pressure shell, helmet seal and light/camera fixtures; white pressure garment with layered textile mobility joints, blue Serenity trim, lunar boots and integrated PLSS pack. Real Serenity logo and Commander Jason name tape. AxEMU lunar suit inspired, original fictional design, not actual flight hardware. Head remains the 4.5.2 portrait model. Without helmet / With helmet only. Earlier paused 4.5.2 shots preserve their former scene. Start a fresh render to see the redesigned suit.
+
+4.5.4 — Earth missions and planetary flybys: 212 total Blender shots. Open PC Cinema > Earth missions for Shuttle leaving Earth and Shuttle arriving at Earth. Open Planet flybys or Browse 212 Blender shots and filter by the Sun or any planet. Each world has 11 clean planetary camera paths and 4 Shuttle Two paths; the group thumbnail is a representative render, not an exact frame for every camera path. Every new shot runs six seconds at the chosen frame rate and render quality. MP4 includes the star field; PNG ZIP and ProRes MOV retain the planet and/or ship, with a transparent sky. Sizes, spacing, trajectories and timing are stylized/compressed for cinematic use. Paused 4.5.3 jobs remain resumable; their scene and original render paths are retained.
+
+
+4.5.5 — Deep-space cinema: 225 total Blender shots. Eight Black holes (numerical Schwarzschild lensing, illustrative turbulent disk, blue-white variant, 12-second seamless loop and Shuttle Two). Five Supernova explosions (illustrative stellar collapse and flash, expanding 3D ejecta, close flyby, remnant and Shuttle Two witness). Six seconds per non-loop shot. Black-hole ray image is rendered in linear light and composited in Blender; maximum internal ray image width 3840 pixels for high-resolution formats. Stellar explosions compress real time and distance for cinematic explanations. PC and GitHub Pages iPad releases must be synchronized and verified before delivery.
+
+4.6.1 — 232 Blender shots including 16 Commander Jason shots. Approved mesh, removable helmet, three original Meshy/Mixamo animation clips, waving, pointing, salute and zero-gravity idle. 32 helmet-specific shot thumbnails. Previous paused jobs retain their original models to avoid mixed frames. New Commander Jason jobs use the rigged master. The agreement gesture lasts 13 seconds; other character shots last 6 seconds.
+
+4.6.1: compatible animation curve reader for older and slotted Blender actions; automatic CPU retry on GPU failure; render error diagnostics.
+
+4.6.2: Commander Jason helmet visibility now uses collection-level render flags only, avoiding the Windows Blender 4.3.2 live collection iterator crash. Improved render error messages.
+
+4.6.3: Green screen background option for every Blender shot. Rendered foregrounds use the existing transparent-sky path and a pure chroma green MP4 composite. Explicit planet flybys, Earth missions, stars-only loops, black holes and supernovae retain their scene objects. Optional PNG and ProRes extras remain transparent. Existing paused jobs retain their original settings.
+
+4.6.3 Performance revision 1: automatic Cycles backend detection, persistent render data, safe CPU retry for all shot types; unchanged iPad protocol and render quality settings.
+
+Mission Control 4.6.4: Orbit companion (15 shots), original Meshy clips and 4.6.3 GPU acceleration retained.
+
+4.6.5: Orbit facial morphs, cheeks, independently closing eyelids and six nonverbal vocal reactions, with synchronized original sound effects. Existing 4.6.4 jobs may resume on the original scene. GPU optimization retained.
+
+4.6.6 — Commander Jason expressive face and fingers, five additional Blender
+shots. Select emotion and gesture, and type dialogue for the three talking
+shots. Offline System.Speech TTS uses the installed Windows voice with timed
+visemes if supported, otherwise an audio-envelope phonetic approximation.
+The original character, prior clips, Orbit facial/voice assets, GPU render
+optimization, queue and saved jobs are retained. Separate facial .blend master
+plus named custom-property sliders for manual animation.
+
+
+4.6.7 Mouth and Orbit companion update
+- Commander Jason's new facial master is scenes/Commander-Jason-Lips.blend.
+  New dialogue shots use a fitted lip seam and recessed oral cavity, while
+  keeping the existing timed visemes, face and finger controls.
+- New Orbit walk/run jobs face the direction of travel.
+- Four new six-second Orbit shots: hold, companion close-up, and sleeping
+  with/without blankets. Each supports existing background/export options.
+- The prior render revision and GPU performance policy remain preserved.
+- 4.6.6 paused jobs keep the original facial master and traversal logic.
+
+
+4.6.8 remote-update setup
+See START-HERE.txt. The new Watch-Hub.cmd supervises the original Render Hub,
+with a pinned signed release channel, idle-only restart and transactional rollback.
+The existing app also has a completed-video selector and signed private package upload.

@@ -1,0 +1,117 @@
+"""Orbit's cozy sleep shots and the two-character cradle composition."""
+import math,bpy,json
+from pathlib import Path
+from mathutils import Vector,Quaternion
+def cloth_material(name,color):
+ m=bpy.data.materials.new(name);m.use_nodes=True;m.diffuse_color=(*color,1)
+ n=m.node_tree.nodes;l=m.node_tree.links;p=n.get('Principled BSDF');p.inputs['Base Color'].default_value=(*color,1);p.inputs['Roughness'].default_value=.87;p.inputs['Sheen Weight'].default_value=.32
+ tex=n.new('ShaderNodeTexNoise');tex.inputs['Scale'].default_value=135;tex.inputs['Detail'].default_value=3.
+ bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.24;bump.inputs['Distance'].default_value=.0009;l.new(tex.outputs['Fac'],bump.inputs['Height']);l.new(bump.outputs['Normal'],p.inputs['Normal'])
+ return m
+def blanket_pile(s):
+ colors=[(.105,.15,.235),(.31,.20,.25),(.46,.57,.60),(.75,.60,.39)]
+ mats=[cloth_material('Blanket | '+name,c) for name,c in zip(['Midnight fleece','Muted berry knit','Soft teal wool','Warm cream throw'],colors)]
+ made=[]
+ # Original draped fabric geometry, layered irregularly with softly rolled edges.
+ for j,(w,d,z0,rot) in enumerate([(.61,.40,.022,-.11),(.57,.37,.053,.07),(.59,.38,.079,-.06),(.54,.33,.101,.07)]):
+  nx=57;ny=41;vs=[];fs=[]
+  for i in range(nx):
+   u=-1+2*i/(nx-1)
+   for k in range(ny):
+    v=-1+2*k/(ny-1);edge=max(abs(u),abs(v));rounded=max(.83,1-.10*abs(u*v)**4)
+    x=u*w/2*rounded;y=v*d/2*rounded
+    fold=.006*math.sin(14*v+2.1*math.sin(4*u+j)+j)*(.3+.7*edge**2)+.0035*math.sin(12*u+7*v+j)+.007*math.exp(-((v-.42)/.1)**2)*math.sin(6*u+j)
+    droop=.017*max(0,(edge-.72)/.28)**2
+    zz=z0+fold-droop
+    vs.append((x*math.cos(rot)-y*math.sin(rot)-.026+j*.005,x*math.sin(rot)+y*math.cos(rot)+.008*(j%2),zz))
+  for i in range(nx-1):
+   for k in range(ny-1):
+    a=i*ny+k;fs.append((a,a+ny,a+ny+1,a+1))
+  mesh=bpy.data.meshes.new('Soft draping cloth');mesh.from_pydata(vs,[],fs);mesh.update();o=bpy.data.objects.new('Blanket layer '+str(j+1),mesh);s.collection.objects.link(o);mesh.materials.append(mats[j])
+  for p in mesh.polygons:p.use_smooth=True
+  solid=o.modifiers.new('Fabric thickness','SOLIDIFY');solid.thickness=.018;solid.offset=-1.
+  sub=o.modifiers.new('Soft folds','SUBSURF');sub.levels=1;sub.render_levels=1
+  made.append(o)
+ return made
+def setup_duo(s,angle,fps,fmt,cfg,folder):
+ from orbit_shots import setup as orbit_setup
+ from jason_face_shots import setup as jason_setup
+ # Append only Orbit's character and face collections, never his studio or lights.
+ path=Path(__file__).resolve().parent/'scenes'/'Orbit-Facial.blend'
+ with bpy.data.libraries.load(str(path),link=False) as (src,dst):
+  dst.collections=[n for n in ('ORBIT | Character','ORBIT | Face rig') if n in src.collections]
+ for c in dst.collections:s.collection.children.link(c)
+ director=angle in ('Orbit · Character Director','Orbit · Dialogue Director')
+ conversation=angle=='Orbit · Dialogue Director'
+ hold=not director or cfg.get('companionPose','Holding')=='Holding'
+ action=cfg.get('orbitAction','Idle') if director else 'Idle'
+ if hold and action=='Dance':action='Idle'
+ base_shot={'Idle':'Happy idle','Wave':'Hello','Dance':'Dancing','Snack':'Snack time'}.get(action,'Happy idle')
+ orb=orbit_setup(s,'Orbit · '+base_shot,fps,fmt)
+ jcfg={**cfg,'emotion':cfg.get('emotion','Happy') if director else 'Happy','gesture':cfg.get('gesture','Natural') if director and not hold else 'None'}
+ jason=jason_setup(s,'Commander Jason · Talking with hand gestures' if conversation else 'Commander Jason · Expression close-up',fps,fmt,jcfg,folder)
+ timeline=json.loads((folder/'dialogue-timeline.json').read_text(encoding='utf8')) if conversation else []
+
+ jr=bpy.data.objects['Commander Jason • Body Rig'];o=bpy.data.objects['Orbit | Pose rig and antenna controls']
+ cam=s.camera;cam.data.type='ORTHO'
+ close='Close-up' in angle
+ def aim(n,d):
+  p=jr.pose.bones['mixamorig:'+n];m=p.matrix.copy();target=(jr.matrix_world.to_3x3().inverted()@Vector(d)).normalized();cur=(m.to_3x3()@Vector((0,1,0))).normalized()
+  M=cur.rotation_difference(target).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+ def twist(n,axis,degrees):
+  p=jr.pose.bones['mixamorig:'+n];axis=jr.matrix_world.to_3x3().inverted()@Vector(axis)
+  m=p.matrix.copy();M=Quaternion(axis.normalized(),math.radians(degrees)).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+ def cycle(frame):
+  t=(frame-1)/fps
+  orb(frame);jason(frame)
+  if hold:
+   # cradle pose: upper arms relaxed, forearms under and around Orbit.
+   aim('LeftArm',(.34,-.18,-.93));aim('LeftForeArm',(-.75,-.60,-.20));aim('LeftHand',(-.62,-.77,.06))
+   aim('RightArm',(-.28,-.32,-.90));aim('RightForeArm',(.66,-.66,.35));aim('RightHand',(.86,-.38,.31))
+   twist('LeftHand',(1,0,0),-17);twist('RightHand',(0,1,0),-15)
+   for side in ('Left','Right'):
+    for finger in ('Thumb','Index','Middle','Ring','Pinky'):jr[side+'_'+finger+'_Curl']=.17 if finger!='Thumb' else .12
+   # Sit Orbit on the lower palm with his knees bent rather than standing upright.
+   def orb_aim(name,d):
+    p=o.pose.bones.get('mixamorig:'+name)
+    if not p:return
+    m=p.matrix.copy();cur=(m.to_3x3()@Vector((0,1,0))).normalized();target=Vector(d).normalized()
+    M=cur.rotation_difference(target).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+   for sign,side in ((1,'Left'),(-1,'Right')):
+    orb_aim(side+'UpLeg',(sign*.16,-.83,-.53));orb_aim(side+'Leg',(sign*.04,-.19,-.98))
+  # Move the whole original model as a unit and preserve the snack prop transform.
+  prev=o.matrix_world.copy()
+  snack=bpy.data.objects.get('Orbit snack')
+  snackworld=snack.matrix_world.copy() if snack else None
+  o.rotation_mode='XYZ'
+  if hold:
+   o.rotation_euler=(.09+.022*math.sin(t*1.7),.06,-.12+.06*math.sin(t*1.2));o.scale=(.9,)*3;o.location=(.005,-.305,1.235+.004*math.sin(t*2))
+   twist('Head',(1,0,0),7+2*math.sin(t*1.15));twist('Head',(0,1,0),2.*math.sin(t*1.4))
+  else:
+   o.rotation_euler=(0,0,-.10+.06*math.sin(t*1.2));o.scale=(1,)*3;o.location=(.47,-.17,0)
+  bpy.context.view_layer.update()
+  if snack:snack.matrix_world=o.matrix_world@prev.inverted()@snackworld
+  mood=cfg.get('orbitMood','Loved') if director else 'Loved'
+  for entry in timeline:
+   if entry['speaker']=='Orbit' and entry['start']<=t<entry['end']:
+    mood={'greeting':'Loved','happy':'Happy','curious':'Curious','snack':'Eating','startled':'Surprised','sleepy':'Sleepy'}[entry['cue']]
+    env=entry.get('envelope',[]);amp=env[min(len(env)-1,max(0,int((t-entry['start'])*50)))] if env else 0.
+    o['Mouth_Open']=.88*amp;o['Mouth_Round']=.55*amp if mood in ('Curious','Surprised') else 0.
+    break
+  else:
+   if conversation:o['Mouth_Open']=0.
+  glow=4. if mood=='Eating' or action=='Snack' else 2.9 if mood in ('Loved','Happy','Sleepy') else 0.
+  o['Glow_L']=glow;o['Glow_R']=glow
+  o['Mouth_Smile']=.48+.10*math.sin(t*1.3) if mood in ('Loved','Happy') else .10 if mood=='Sleepy' else 0.
+  o['Mouth_Pout']=.65 if mood=='Annoyed' else .22 if mood=='Surprised' else 0.
+  if mood=='Sleepy':o['Blink_L']=o['Blink_R']=.93
+  elif mood=='Annoyed':o['Blink_L']=o['Blink_R']=.25
+  jr.update_tag();o.update_tag()
+  if hold:
+   target=Vector((0,-.08,1.56 if close else 1.49));cam.location=(.65,-3.1,1.66) if close else (.12,-3.1,1.57)
+   cam.data.ortho_scale=1.38 if close else 1.58
+  else:
+   target=Vector((.19,0,.91));cam.location=(.21,-3.8,1.03);cam.data.ortho_scale=3.55
+  cam.rotation_euler=(target-cam.location).to_track_quat('-Z','Y').to_euler()
+  bpy.context.view_layer.update()
+ cycle(1);return cycle

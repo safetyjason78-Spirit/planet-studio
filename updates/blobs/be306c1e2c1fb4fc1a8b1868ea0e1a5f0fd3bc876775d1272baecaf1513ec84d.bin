@@ -1,0 +1,43 @@
+param([Parameter(Mandatory=$true)][string]$InputJson,[Parameter(Mandatory=$true)][string]$Wave,[Parameter(Mandatory=$true)][string]$Events)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Speech
+$source = @'
+using System;
+using System.Collections.Generic;
+using System.Speech.Synthesis;
+public class SWJSpeech {
+ public class Cue {
+  public double time {get;set;}
+  public double duration {get;set;}
+  public int viseme {get;set;}
+ }
+ public static Cue[] Speak(string text, int rate, string wave, string role) {
+  var cues = new List<Cue>();
+  using (var synth = new SpeechSynthesizer()) {
+   try { synth.SelectVoiceByHints(VoiceGender.Male, VoiceAge.Adult); } catch {}
+   if (role == "Mission Control") {
+    try {
+     string original = synth.Voice.Name;
+     foreach (InstalledVoice voice in synth.GetInstalledVoices()) {
+      if (voice.Enabled && voice.VoiceInfo.Name != original && voice.VoiceInfo.Culture.TwoLetterISOLanguageName == "en") { synth.SelectVoice(voice.VoiceInfo.Name); break; }
+     }
+    } catch {}
+    rate = Math.Max(-10, Math.Min(10, rate - 1));
+   }
+   synth.Rate = rate;
+   synth.Volume = 100;
+   synth.VisemeReached += (sender,e) => {
+    lock(cues) { cues.Add(new Cue {time=e.AudioPosition.TotalSeconds, duration=e.Duration.TotalSeconds, viseme=e.Viseme}); }
+   };
+   synth.SetOutputToWaveFile(wave);
+   synth.Speak(text);
+   synth.SetOutputToNull();
+  }
+  lock(cues) { return cues.ToArray(); }
+ }
+}
+'@
+Add-Type -TypeDefinition $source -ReferencedAssemblies ([System.Speech.Synthesis.SpeechSynthesizer].Assembly.Location)
+$d = Get-Content -Encoding UTF8 -LiteralPath $InputJson -Raw | ConvertFrom-Json
+$result = [SWJSpeech]::Speak([string]$d.text,[int]$d.rate,$Wave,[string]$d.role)
+ConvertTo-Json -InputObject @($result) -Compress | Set-Content -LiteralPath $Events -Encoding UTF8

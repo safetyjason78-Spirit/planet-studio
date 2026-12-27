@@ -1,0 +1,100 @@
+"""Offline Windows SAPI speech + timed visemes. No cloud service or API key."""
+import json, math, os, pathlib, shutil, subprocess, wave, struct
+ROOT=pathlib.Path(__file__).resolve().parent
+VOWEL={'a':1,'e':4,'i':6,'o':8,'u':7,'y':6,'w':7,'p':21,'b':21,'m':21,'f':18,'v':18,'s':15,'z':15,'r':13,'l':14,'t':19,'d':19,'n':19,'k':20,'g':20,'c':20,'h':12,'j':16,'q':20,'x':15}
+def analyze(wav,text,events):
+ with wave.open(str(wav),'rb') as w:
+  rate=w.getframerate();n=w.getnframes();channels=w.getnchannels();sw=w.getsampwidth();raw=w.readframes(n)
+ if sw!=2:raise RuntimeError('Windows speech produced an unsupported audio format.')
+ duration=n/rate
+ if not .1 <= duration <= 180:raise RuntimeError('Dialogue audio must be between 0.1 and 180 seconds.')
+ samples=struct.unpack('<'+'h'*(len(raw)//2),raw)
+ step=max(1,round(rate/50))*channels
+ envelope=[]
+ for i in range(0,len(samples),step):
+  a=samples[i:i+step];envelope.append(math.sqrt(sum(v*v for v in a)/max(1,len(a)))/32768)
+ peak=max(.001,max(envelope));envelope=[min(1.,(v/peak)**.62) for v in envelope]
+ cues=sorted([{'time':float(v['time']),'duration':float(v.get('duration',0)),'viseme':int(v['viseme'])} for v in events if isinstance(v,dict) and 0<=int(v.get('viseme',-1))<=21],key=lambda v:v['time'])
+ if not cues:
+  # Voices without SAPI viseme callbacks: distribute phonetic mouth targets over
+  # audible syllables, then modulate by the real recorded speech envelope.
+  letters=[VOWEL.get(c.lower(),0) for c in text if c.isalpha() or c.isspace() or c in ',.!?']
+  active=[i/50 for i,e in enumerate(envelope) if e>.10] or [0]
+  for i,v in enumerate(letters):
+   t=active[min(len(active)-1,int(i*len(active)/max(1,len(letters))))]
+   cues.append({'time':t,'duration':duration/max(1,len(letters)),'viseme':v})
+ return {'duration':duration+.45,'envelope':envelope,'rate':50,'cues':cues,'exactVisemes':bool(events)}
+def prepare(folder,text,rate,role="Jason"):
+ folder=pathlib.Path(folder);wav=folder/'jason-dialogue.wav';out=folder/'jason-visemes.json'
+ if wav.is_file() and out.is_file():return json.loads(out.read_text(encoding='utf8'))['duration']
+ if os.name!='nt':raise RuntimeError('Typed dialogue synthesis requires an installed Windows speech voice.')
+ ps=shutil.which('powershell.exe') or shutil.which('powershell')
+ if not ps:raise RuntimeError('Windows PowerShell 5.1 is required for offline dialogue synthesis.')
+ request=folder/'jason-speech-input.json';events=folder/'jason-speech-events.json'
+ request.write_text(json.dumps({'text':text,'rate':rate,'role':role},ensure_ascii=False),encoding='utf8')
+ result=subprocess.run([ps,'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(ROOT/'jason_voice.ps1'),str(request),str(wav),str(events)],capture_output=True,text=True,encoding='utf8',errors='replace',timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+ if result.returncode or not wav.is_file():raise RuntimeError('Offline Windows voice failed. Install an English speech voice in Windows Settings. '+(result.stderr or result.stdout)[-240:])
+ try:cues=json.loads(events.read_text(encoding='utf-8-sig'))
+ except (OSError,ValueError):cues=[]
+ if not isinstance(cues,list):cues=[cues]
+ data=analyze(wav,text,cues);out.write_text(json.dumps(data),encoding='utf8')
+ return data['duration']
+
+
+ORBIT_CUES={'greeting','happy','curious','snack','startled','sleepy'}
+def parse_script(text):
+ if not isinstance(text,str) or len(text)>1200:raise ValueError('Dialogue script must be at most 1200 characters.')
+ rows=[]
+ for line in text.splitlines():
+  if not line.strip():continue
+  if ':' not in line:raise ValueError('Use one line per speaker, for example Jason: Hello!')
+  speaker,words=line.split(':',1);speaker={'jason':'Jason','commander jason':'Jason','mission control':'Mission Control','orbit':'Orbit'}.get(speaker.strip().lower())
+  words=words.strip()
+  if not speaker or not words:raise ValueError('Use Jason, Mission Control or Orbit followed by a colon.')
+  if speaker=='Orbit' and words.lower() not in ORBIT_CUES:raise ValueError('Orbit uses noises only: greeting, happy, curious, snack, startled or sleepy.')
+  rows.append((speaker,words))
+ if not 1<=len(rows)<=8:raise ValueError('Use between one and eight dialogue lines.')
+ return rows
+
+def mono_resample(src,target=24000):
+ with wave.open(str(src),'rb') as w:
+  ch=w.getnchannels();rate=w.getframerate();width=w.getsampwidth();raw=w.readframes(w.getnframes())
+ if width!=2 or not raw:raise RuntimeError('Expected PCM 16-bit voice audio.')
+ vals=struct.unpack('<'+'h'*(len(raw)//2),raw)
+ mono=[sum(vals[i:i+ch])/ch for i in range(0,len(vals),ch)]
+ count=max(1,round(len(mono)*target/rate));out=[]
+ for i in range(count):
+  x=i*rate/target;j=min(len(mono)-1,int(x));q=min(len(mono)-1,j+1);out.append(max(-32768,min(32767,round(mono[j]+(mono[q]-mono[j])*(x-j)))))
+ return out
+
+def prepare_conversation(folder,text,rate):
+ folder=pathlib.Path(folder);wav=folder/'jason-dialogue.wav';out=folder/'jason-visemes.json';tl=folder/'dialogue-timeline.json'
+ if wav.is_file() and out.is_file() and tl.is_file():return json.loads(out.read_text())['duration']
+ rows=parse_script(text);target=24000;pcm=[];timeline=[];jason_env=[];cues=[];gap=round(target*.22)
+ for index,(speaker,words) in enumerate(rows):
+  start=len(pcm)/target
+  if speaker=='Orbit':
+   src=ROOT/'audio'/'Orbit'/(words.lower()+'.wav')
+   segment=mono_resample(src,target);data=analyze(src,'',[])
+  else:
+   part=folder/('speech-line-'+str(index));part.mkdir(exist_ok=True)
+   prepare(part,words,rate,speaker)
+   src=part/'jason-dialogue.wav';segment=mono_resample(src,target);data=json.loads((part/'jason-visemes.json').read_text(encoding='utf8'))
+  pcm.extend(segment);end=len(pcm)/target
+  row={'speaker':speaker,'start':start,'end':end}
+  if speaker=='Orbit':row.update(cue=words.lower(),envelope=data['envelope'])
+  timeline.append(row)
+  if speaker=='Jason':
+   cues.extend({**v,'time':v['time']+start} for v in data['cues'])
+   while len(jason_env)<round(start*50):jason_env.append(0.)
+   jason_env.extend(data['envelope'][:max(0,round(end*50)-len(jason_env))])
+  while len(jason_env)<round(end*50):jason_env.append(0.)
+  pcm.extend([0]*gap)
+  if len(pcm)>180*target:raise ValueError('Dialogue is longer than three minutes.')
+ pcm.extend([0]*round(.23*target))
+ with wave.open(str(wav),'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(target);w.writeframes(struct.pack('<'+'h'*len(pcm),*pcm))
+ duration=len(pcm)/target
+ while len(jason_env)<math.ceil(duration*50):jason_env.append(0.)
+ out.write_text(json.dumps({'duration':duration,'envelope':jason_env,'rate':50,'cues':sorted(cues,key=lambda v:v['time'])}),encoding='utf8')
+ tl.write_text(json.dumps(timeline),encoding='utf8')
+ return duration
