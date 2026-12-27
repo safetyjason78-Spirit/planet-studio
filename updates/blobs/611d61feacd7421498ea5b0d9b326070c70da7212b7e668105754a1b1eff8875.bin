@@ -1,0 +1,237 @@
+"""Orbit's cozy sleep shots and the two-character cradle composition."""
+import math,bpy,json
+from pathlib import Path
+from mathutils import Vector,Quaternion
+def cloth_material(name,color):
+ m=bpy.data.materials.new(name);m.use_nodes=True;m.diffuse_color=(*color,1)
+ n=m.node_tree.nodes;l=m.node_tree.links;p=n.get('Principled BSDF');p.inputs['Base Color'].default_value=(*color,1);p.inputs['Roughness'].default_value=.87;p.inputs['Sheen Weight'].default_value=.32
+ tex=n.new('ShaderNodeTexNoise');tex.inputs['Scale'].default_value=135;tex.inputs['Detail'].default_value=3.
+ bump=n.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.24;bump.inputs['Distance'].default_value=.0009;l.new(tex.outputs['Fac'],bump.inputs['Height']);l.new(bump.outputs['Normal'],p.inputs['Normal'])
+ return m
+def blanket_pile(s):
+ colors=[(.105,.15,.235),(.31,.20,.25),(.46,.57,.60),(.75,.60,.39)]
+ mats=[cloth_material('Blanket | '+name,c) for name,c in zip(['Midnight fleece','Muted berry knit','Soft teal wool','Warm cream throw'],colors)]
+ made=[]
+ # Original draped fabric geometry, layered irregularly with softly rolled edges.
+ for j,(w,d,z0,rot) in enumerate([(.61,.40,.022,-.11),(.57,.37,.053,.07),(.59,.38,.079,-.06),(.54,.33,.101,.07)]):
+  nx=57;ny=41;vs=[];fs=[]
+  for i in range(nx):
+   u=-1+2*i/(nx-1)
+   for k in range(ny):
+    v=-1+2*k/(ny-1);edge=max(abs(u),abs(v));rounded=max(.83,1-.10*abs(u*v)**4)
+    x=u*w/2*rounded;y=v*d/2*rounded
+    fold=.006*math.sin(14*v+2.1*math.sin(4*u+j)+j)*(.3+.7*edge**2)+.0035*math.sin(12*u+7*v+j)+.007*math.exp(-((v-.42)/.1)**2)*math.sin(6*u+j)
+    droop=.017*max(0,(edge-.72)/.28)**2
+    zz=z0+fold-droop
+    vs.append((x*math.cos(rot)-y*math.sin(rot)-.026+j*.005,x*math.sin(rot)+y*math.cos(rot)+.008*(j%2),zz))
+  for i in range(nx-1):
+   for k in range(ny-1):
+    a=i*ny+k;fs.append((a,a+ny,a+ny+1,a+1))
+  mesh=bpy.data.meshes.new('Soft draping cloth');mesh.from_pydata(vs,[],fs);mesh.update();o=bpy.data.objects.new('Blanket layer '+str(j+1),mesh);s.collection.objects.link(o);mesh.materials.append(mats[j])
+  for p in mesh.polygons:p.use_smooth=True
+  solid=o.modifiers.new('Fabric thickness','SOLIDIFY');solid.thickness=.018;solid.offset=-1.
+  sub=o.modifiers.new('Soft folds','SUBSURF');sub.levels=1;sub.render_levels=1
+  made.append(o)
+ return made
+def setup_duo(s,angle,fps,fmt,cfg,folder):
+ from orbit_shots import setup as orbit_setup
+ from jason_face_shots import setup as jason_setup
+ # Append only Orbit's character and face collections, never his studio or lights.
+ path=Path(__file__).resolve().parent/'scenes'/'Orbit-Facial.blend'
+ with bpy.data.libraries.load(str(path),link=False) as (src,dst):
+  dst.collections=[n for n in ('ORBIT | Character','ORBIT | Face rig') if n in src.collections]
+ for c in dst.collections:s.collection.children.link(c)
+ director=angle in ('Orbit · Character Director','Orbit · Dialogue Director')
+ conversation=angle=='Orbit · Dialogue Director'
+ hold=not director or cfg.get('companionPose','Holding')=='Holding'
+ action=cfg.get('orbitAction','Idle') if director else 'Idle'
+ if hold and action=='Dance':action='Idle'
+ base_shot={'Idle':'Happy idle','Wave':'Hello','Dance':'Dancing','Snack':'Snack time'}.get(action,'Happy idle')
+ orb=orbit_setup(s,'Orbit · '+base_shot,fps,fmt,food_bites=cfg.get('version','4.6.21')=='4.6.21' or (cfg.get('version','4.6.21').startswith('4.6.') and cfg.get('version','4.6.21').split('.')[-1].isdigit() and int(cfg.get('version','4.6.21').split('.')[-1])>21))
+ jcfg={**cfg,'emotion':cfg.get('emotion','Happy') if director else 'Happy','gesture':cfg.get('gesture','Natural') if director and not hold else 'None'}
+ jason=jason_setup(s,'Commander Jason · Talking with hand gestures' if conversation else 'Commander Jason · Expression close-up',fps,fmt,jcfg,folder)
+ timeline=json.loads((folder/'dialogue-timeline.json').read_text(encoding='utf8')) if conversation else []
+
+ jr=bpy.data.objects['Commander Jason • Body Rig'];o=bpy.data.objects['Orbit | Pose rig and antenna controls']
+ cam=s.camera;cam.data.type='ORTHO'
+ close='Close-up' in angle
+ def aim(n,d):
+  p=jr.pose.bones['mixamorig:'+n];m=p.matrix.copy();target=(jr.matrix_world.to_3x3().inverted()@Vector(d)).normalized();cur=(m.to_3x3()@Vector((0,1,0))).normalized()
+  M=cur.rotation_difference(target).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+ def twist(n,axis,degrees):
+  p=jr.pose.bones['mixamorig:'+n];axis=jr.matrix_world.to_3x3().inverted()@Vector(axis)
+  m=p.matrix.copy();M=Quaternion(axis.normalized(),math.radians(degrees)).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+ def cycle(frame):
+  t=(frame-1)/fps
+  orb(frame);jason(frame)
+  if hold:
+   # cradle pose: upper arms relaxed, forearms under and around Orbit.
+   aim('LeftArm',(.34,-.18,-.93));aim('LeftForeArm',(-.75,-.60,-.20));aim('LeftHand',(-.62,-.77,.06))
+   aim('RightArm',(-.28,-.32,-.90));aim('RightForeArm',(.66,-.66,.35));aim('RightHand',(.86,-.38,.31))
+   twist('LeftHand',(1,0,0),-17);twist('RightHand',(0,1,0),-15)
+   for side in ('Left','Right'):
+    for finger in ('Thumb','Index','Middle','Ring','Pinky'):jr[side+'_'+finger+'_Curl']=.17 if finger!='Thumb' else .12
+   # Sit Orbit on the lower palm with his knees bent rather than standing upright.
+   def orb_aim(name,d):
+    p=o.pose.bones.get('mixamorig:'+name)
+    if not p:return
+    m=p.matrix.copy();cur=(m.to_3x3()@Vector((0,1,0))).normalized();target=Vector(d).normalized()
+    M=cur.rotation_difference(target).to_matrix().to_4x4()@m;M.translation=m.translation;p.matrix=M;bpy.context.view_layer.update()
+   for sign,side in ((1,'Left'),(-1,'Right')):
+    orb_aim(side+'UpLeg',(sign*.16,-.83,-.53));orb_aim(side+'Leg',(sign*.04,-.19,-.98))
+  # Move the whole original model as a unit and preserve the snack prop transform.
+  prev=o.matrix_world.copy()
+  snack=bpy.data.objects.get('Orbit held food') or bpy.data.objects.get('Orbit snack')
+  snackworld=snack.matrix_world.copy() if snack else None
+  o.rotation_mode='XYZ'
+  if hold:
+   o.rotation_euler=(.09+.022*math.sin(t*1.7),.06,-.12+.06*math.sin(t*1.2));o.scale=(.9,)*3;o.location=(.005,-.305,1.235+.004*math.sin(t*2))
+   twist('Head',(1,0,0),7+2*math.sin(t*1.15));twist('Head',(0,1,0),2.*math.sin(t*1.4))
+  else:
+   o.rotation_euler=(0,0,-.10+.06*math.sin(t*1.2));o.scale=(1,)*3;o.location=(.47,-.17,0)
+  bpy.context.view_layer.update()
+  if snack:snack.matrix_world=o.matrix_world@prev.inverted()@snackworld
+  mood=cfg.get('orbitMood','Loved') if director else 'Loved'
+  for entry in timeline:
+   if entry['speaker']=='Orbit' and entry['start']<=t<entry['end']:
+    mood={'greeting':'Loved','happy':'Happy','curious':'Curious','snack':'Eating','startled':'Surprised','sleepy':'Sleepy'}[entry['cue']]
+    env=entry.get('envelope',[]);amp=env[min(len(env)-1,max(0,int((t-entry['start'])*50)))] if env else 0.
+    o['Mouth_Open']=.88*amp;o['Mouth_Round']=.55*amp if mood in ('Curious','Surprised') else 0.
+    break
+  else:
+   if conversation:o['Mouth_Open']=0.
+  glow=4. if mood=='Eating' or action=='Snack' else 2.9 if mood in ('Loved','Happy','Sleepy') else 0.
+  o['Glow_L']=glow;o['Glow_R']=glow
+  if action!='Snack' or conversation:o['Mouth_Smile']=.48+.10*math.sin(t*1.3) if mood in ('Loved','Happy') else .10 if mood=='Sleepy' else 0.
+  o['Mouth_Pout']=.65 if mood=='Annoyed' else .22 if mood=='Surprised' else 0.
+  if mood=='Sleepy':o['Blink_L']=o['Blink_R']=.93
+  elif mood=='Annoyed':o['Blink_L']=o['Blink_R']=.25
+  jr.update_tag();o.update_tag()
+  if hold:
+   target=Vector((0,-.08,1.56 if close else 1.49));cam.location=(.65,-3.1,1.66) if close else (.12,-3.1,1.57)
+   cam.data.ortho_scale=1.38 if close else 1.58
+  else:
+   target=Vector((.19,0,.91));cam.location=(.21,-3.8,1.03);cam.data.ortho_scale=3.55
+  cam.rotation_euler=(target-cam.location).to_track_quat('-Z','Y').to_euler()
+  bpy.context.view_layer.update()
+ cycle(1);return cycle
+
+# Mission Control reactions: custom snarl target and individually sculpted fangs.
+# Built only for these shots, so the approved neutral face and all other
+# animations retain the original geometry and controls.
+def mission_control_face(s,rig):
+ import numpy as np
+ from mathutils.bvhtree import BVHTree
+ body=bpy.data.objects['Orbit | Textured character']
+ cavity=bpy.data.objects['Orbit | Animated mouth interior']
+ tongue=bpy.data.objects['Orbit | Tongue']
+ V=np.array([tuple(k.co) for k in body.data.shape_keys.key_blocks['Basis'].data],dtype=np.float64)
+ polys=[tuple(p.vertices) for p in body.data.polygons]
+ def tree(v):return BVHTree.FromPolygons([Vector(p) for p in v],polys,all_triangles=True)
+ def surface(bvh,x,z):
+  hit,*_=bvh.ray_cast(Vector((x,-.45,z)),Vector((0,1,0)),.9)
+  return hit.y if hit is not None else -.075
+ def shape(obj,name,coords):
+  k=obj.data.shape_keys.key_blocks.get(name)
+  if k is None:k=obj.shape_key_add(name=name,from_mix=False)
+  k.data.foreach_set('co',np.asarray(coords,dtype=np.float32).ravel())
+  return k
+ def aperture(u):
+  root=max(0.,1-u*u)**.57
+  x=.052*u
+  center=.262-.004*u*u+.0014*u
+  return x,center+.0125*root,center-.0235*root
+ x,y,z=V.T;seam=.2635+.0026*np.minimum(1,np.abs(x)/.048)**2
+ front=np.clip((-y-.035)/.025,0,1);front=front*front*(3-2*front)
+ w=np.exp(-1.7*((x/.067)**2+((z-.263)/.040)**2))*front
+ Q=V.copy();sep=np.tanh((z-seam)/.004)
+ Q[:,2]+=w*(.0085*np.maximum(sep,0)-.025*np.maximum(-sep,0))
+ Q[:,0]+=x*.087*w;Q[:,1]+=w*.0035*np.maximum(-sep,0)
+ body_key=shape(body,'MC_Snarl',Q)
+ neutral=tree(V);opened=tree(Q)
+ cavity_coords=[]
+ for u in np.linspace(-1,1,65):
+  X,top,bot=aperture(u)
+  for f in np.linspace(0,1,23):
+   Z=bot+(top-bot)*f
+   cavity_coords.append((X,surface(opened,X,Z)-.003,Z))
+ cavity_key=shape(cavity,'MC_Snarl',cavity_coords)
+ tongue_coords=[]
+ for a in np.linspace(0,2*math.pi,28,endpoint=False):
+  for rad in np.linspace(0,1,6):
+   X=.013*rad*math.cos(a);Z=.243+.0038*rad*math.sin(a)
+   tongue_coords.append((X,surface(opened,X,Z)-.0039-.0006*(1-rad*rad),Z))
+ tongue_key=shape(tongue,'MC_Snarl',tongue_coords)
+ lids=[]
+ for side in ('R','L'):
+  for upper in (True,False):
+   ob=bpy.data.objects['Orbit | '+side+(' Upper eyelid' if upper else ' Lower eyelid')]
+   keys=ob.data.shape_keys.key_blocks;B=keys['Basis'].data;C=keys['Closed'].data;coords=[]
+   for a in range(48):
+    inner=a/47 if side=='R' else 1-a/47
+    # Inner brow angles sharply down; outer corners retain a visible iris.
+    amount=(.16+.76*inner**.78) if upper else (.16+.12*inner)
+    for b in range(18):
+     p=B[a*18+b].co.lerp(C[a*18+b].co,amount)
+     if upper:
+      # Overlap the eye's baked upper border; prevent a bright sliver at
+      # the brow in close-three-quarter camera views.
+      p.z+=.0030*(1-b/17)*max(0.,math.sin(math.pi*a/47))**.65
+     p.y=surface(neutral,p.x,p.z)-.0029
+     coords.append(p)
+   lids.append(shape(ob,'MC_Glare',coords))
+ # The teeth are solid tapered enamel crowns with curved tips, not a painted
+ # texture. Fit each vertex to the curved snarl surface for a true profile.
+ collection=bpy.data.collections.get('ORBIT | Face rig')
+ if collection is None:collection=s.collection
+ enamel=bpy.data.materials.new('Orbit | warm ivory fang enamel');enamel.use_nodes=True
+ enamel.diffuse_color=(.94,.86,.69,1);p=enamel.node_tree.nodes.get('Principled BSDF')
+ p.inputs['Base Color'].default_value=(.94,.86,.69,1);p.inputs['Roughness'].default_value=.32;p.inputs['Subsurface Weight'].default_value=.055
+ p.inputs['Specular IOR Level'].default_value=.38
+ verts=[];flat=[];faces=[]
+ def tooth(cx,width,length,toprow):
+  u=cx/.052;_,top,bot=aperture(u)
+  # Set roots just inside the lip. Upper and lower rows never meet.
+  rootz=top-.0018 if toprow else bot+.0019
+  sign=-1 if toprow else 1
+  ring_specs=((0.,1.),(.18,.97),(.48,.70),(.77,.32),(1.,.025))
+  base=len(verts);N=12
+  for along,rad in ring_specs:
+   # Outer fangs curl subtly toward the center.
+   bend=-math.copysign(length*.10*along*along,cx) if cx else 0
+   zc=rootz+sign*length*along
+   for j in range(N):
+    a=math.tau*j/N;X=cx+bend+width*.5*rad*math.cos(a)
+    Z=zc
+    yy=surface(opened,X,Z)-.00475-.00115*rad*math.sin(a)
+    verts.append((X,yy,Z))
+    zz=.2635+.0026*(min(1,abs(X)/.048)**2)
+    flat.append((X,surface(neutral,X,zz)+.001,zz))
+  for ring in range(len(ring_specs)-1):
+   for j in range(N):
+    a=base+ring*N+j;b=base+ring*N+(j+1)%N
+    faces.append((a,b,b+N,a+N) if toprow else (a,a+N,b+N,b))
+  faces.append(tuple(base+j for j in range(N-1,-1,-1)))
+  faces.append(tuple(base+(len(ring_specs)-1)*N+j for j in range(N)))
+ for j,cx in enumerate((-.042,-.031,-.0205,-.0102,0,.0102,.0205,.031,.042)):
+  length=(.009,.017,.0115,.013,.0125,.013,.0115,.017,.009)[j]
+  tooth(cx,.0083 if abs(cx)<.039 else .0073,length,True)
+ for j,cx in enumerate((-.037,-.027,-.016,-.0053,.0053,.016,.027,.037)):
+  tooth(cx,.0076,(.0065,.0105,.008,.0088,.0088,.008,.0105,.0065)[j],False)
+ me=bpy.data.meshes.new('Orbit | sculpted fang mesh');me.from_pydata(flat,[],faces);me.update()
+ teeth=bpy.data.objects.new('Orbit | Retractable razor fangs',me);collection.objects.link(teeth);me.materials.append(enamel)
+ for poly in me.polygons:poly.use_smooth=True
+ # Recalculate closed crown normals consistently.
+ import bmesh
+ bm=bmesh.new();bm.from_mesh(me);bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces));bm.to_mesh(me);bm.free()
+ teeth.parent=rig
+ vg=teeth.vertex_groups.new(name='mixamorig:Head');vg.add(list(range(len(verts))),1.,'REPLACE')
+ arm=teeth.modifiers.new('Follow Orbit head','ARMATURE');arm.object=rig
+ teeth.shape_key_add(name='Basis');tooth_key=shape(teeth,'Reveal',verts)
+ def apply(glare,snarl):
+  glare=max(0.,min(1.,glare));snarl=max(0.,min(1.,snarl))
+  for k in lids:k.value=glare
+  for k in (body_key,cavity_key,tongue_key):k.value=snarl
+  tooth_key.value=snarl
+  teeth.hide_render=snarl<.12;teeth.hide_viewport=snarl<.12
+ return apply
