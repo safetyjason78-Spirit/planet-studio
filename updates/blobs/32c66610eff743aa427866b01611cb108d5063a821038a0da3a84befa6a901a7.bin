@@ -1,0 +1,113 @@
+"""Expression, viseme, head and five-finger gesture animation for Jason."""
+import math, json, bpy
+from mathutils import Vector, Quaternion
+from shots import JASON_FACE_SHOTS,jason_talking
+FACE=['Jaw_Open','Mouth_Round','Mouth_Wide','Smile','Frown','Brow_Up','Brow_Worry','Brow_Anger','Brow_Left','Brow_Right','Squint','Blink_L','Blink_R']
+FINGERS=('Thumb','Index','Middle','Ring','Pinky')
+EXP={
+ 'Neutral':{},'Happy':{'Smile':.82,'Squint':.22,'Brow_Up':.12},
+ 'Excited':{'Smile':.88,'Brow_Up':.76,'Jaw_Open':.25},
+ 'Concerned':{'Brow_Worry':.80,'Frown':.52,'Brow_Up':.12},
+ 'Surprised':{'Brow_Up':.96,'Jaw_Open':.57,'Mouth_Round':.54},
+ 'Annoyed':{'Brow_Anger':.75,'Frown':.35,'Squint':.42,'Brow_Left':.23},
+ 'Serious':{'Brow_Anger':.35,'Squint':.18},
+ 'Sad':{'Brow_Worry':.82,'Frown':.85,'Squint':.15},
+ 'Curious':{'Brow_Left':.83,'Brow_Right':.15,'Mouth_Round':.14},
+}
+# Microsoft's 22 viseme families: (jaw, round, wide); consonants are deliberately subtle.
+VI=[(0,0,0),(.55,.04,.10),(.84,.07,.03),(.66,.49,0),(.38,.04,.53),(.38,.19,.20),(.22,0,.75),(.22,.74,0),(.45,.79,0),(.72,.29,.07),(.43,.54,.18),(.57,.02,.53),(.38,.05,.08),(.30,.25,.03),(.31,.01,.37),(.12,.01,.27),(.25,.40,.07),(.22,.04,.22),(.10,0,.09),(.19,0,.18),(.36,.03,.06),(0,0,0)]
+def auto_emotion(text):
+ t=text.lower()
+ for words,emotion in [(('worried','danger','careful','concern','oh no'),'Concerned'),(('sad','sorry','miss you','goodbye'),'Sad'),(('damn','angry','stop it','annoy','ridiculous'),'Annoyed'),(('wow','what?!','no way','unbelievable'),'Surprised'),(('hello','love','happy','great','thank','awesome','orbit'),'Happy')]:
+  if any(w in t for w in words):return emotion
+ return 'Curious' if '?' in t else 'Excited' if '!' in t else 'Neutral'
+def setup(s,angle,fps,fmt,cfg,folder):
+ key,_=JASON_FACE_SHOTS[angle];talk=jason_talking(angle)
+ r=bpy.data.objects['Commander Jason • Body Rig'];root=bpy.data.objects['Jason flight control'];r.animation_data.action=None
+ for track in list(r.animation_data.nla_tracks):r.animation_data.nla_tracks.remove(track)
+ r.rotation_mode='QUATERNION';root.animation_data_clear();root.location=(0,0,0);root.rotation_euler=(0,0,0)
+ bpy.data.collections['Jason Helmet • removable'].hide_render=True
+ data=json.loads((folder/'jason-visemes.json').read_text(encoding='utf8')) if talk else {}
+ cues=data.get('cues',[]);envelope=data.get('envelope',[]);duration=cfg.get('duration',6);voice_duration=max(.01,duration-.45)
+ import bisect
+ cue_times=[max(0.,v['time']) for v in cues]
+ emotion=cfg.get('emotion','Auto')
+ if emotion=='Auto':emotion=auto_emotion(cfg.get('dialogue','')) if talk else 'Happy'
+ expression=EXP.get(emotion,EXP['Neutral']);gesture=cfg.get('gesture','Natural')
+ if key=='gesture' and gesture=='Natural':gesture='Wave'
+ if key in ('talk','talk3q','reaction'):gesture='None' if gesture=='Natural' else gesture
+ cam=s.camera;cam.animation_data_clear();cam.constraints.clear();cam.data.animation_data_clear();cam.data.dof.use_dof=False
+ medium=key in ('talkhands','gesture')
+ target=(0,0,1.48 if medium else 1.705)
+ cam.location=(.82,-3,1.73 if not medium else 1.55) if key=='talk3q' else (0,-3,target[2]+.02)
+ cam.rotation_euler=(Vector(target)-cam.location).to_track_quat('-Z','Y').to_euler();cam.data.type='ORTHO';cam.data.ortho_scale=1.58 if medium else .78
+ def smoothstep(v):v=max(0.,min(1.,v));return v*v*(3-2*v)
+ def aim(name,target):
+  b=r.pose.bones.get('mixamorig:'+name)
+  if not b:return
+  dest=(r.matrix_world.to_3x3().inverted()@Vector(target)).normalized()
+  m=b.matrix.copy();cur=(m.to_3x3()@Vector((0,1,0))).normalized();q=cur.rotation_difference(dest);new=q.to_matrix().to_4x4()@m;new.translation=m.translation;b.matrix=new;bpy.context.view_layer.update()
+ def twist(name,world_axis,rad):
+  b=r.pose.bones['mixamorig:'+name];axis=r.matrix_world.to_3x3().inverted()@Vector(world_axis)
+  m=b.matrix.copy();n=Quaternion(axis.normalized(),rad).to_matrix().to_4x4()@m;n.translation=m.translation;b.matrix=n;bpy.context.view_layer.update()
+ def step(frame):
+  t=(frame-1)/fps
+  for b in r.pose.bones:
+   if b.name.startswith('mixamorig:'):b.matrix_basis.identity()
+  for k in FACE:r[k]=0.
+  for side in ('Left','Right'):
+   for finger in FINGERS:r[side+'_'+finger+'_Curl']=.11
+  breathe=math.sin(t*1.9);strength=.73+.19*math.sin(t*1.2+.4)
+  # Subtle dynamic expressions; no frozen mannequin face.
+  vals={k:v*strength for k,v in expression.items()}
+  if talk:
+   i=min(len(envelope)-1,max(0,int(t*50))) if envelope else 0
+   amp=envelope[i] if envelope and t<voice_duration else 0.
+   # Use recorded speech cues with a short anticipatory transition, preserving M/B/P lip closure.
+   j=bisect.bisect_right(cue_times,t+.022)-1
+   active=(j>=0 and t<voice_duration and (amp>.025 or t<cue_times[j]+max(.045,cues[j].get('duration',0))))
+   if active:
+    idx=cues[j]['viseme'];now=VI[idx];prev=VI[cues[j-1]['viseme']] if j else VI[0]
+    length=max(.025,min(.052,(cue_times[j+1]-cue_times[j])*.45 if j+1<len(cue_times) else .045))
+    blend=smoothstep((t+.022-cue_times[j])/length)
+    gain=.72+.28*min(1.,amp*1.45)
+    mouth=[(a+(b-a)*blend)*gain for a,b in zip(prev,now)]
+    if idx in (0,21):mouth=[0.,0.,0.]
+    elif idx==18:mouth=[.08,max(.01,mouth[1]),.17] # F/V dental articulation
+   else:mouth=[0.,0.,0.]
+   vals.update(Jaw_Open=min(.95,mouth[0]),Mouth_Round=mouth[1],Mouth_Wide=mouth[2])
+   # Keep lip articulation distinct from emotional smiles.
+   vals['Smile']=vals.get('Smile',0.)*(.95-.36*mouth[1])
+  blink=max([max(0.,1-abs(t-b)/.115) for b in [0.65,3.8,7.1,11.5]+[15.2+3.7*i for i in range(45)]],default=0)
+  vals['Blink_L']=max(blink,vals.get('Squint',0)*.30);vals['Blink_R']=max(blink,vals.get('Squint',0)*.30)
+  for k,v in vals.items():r[k]=max(0.,min(1.,v))
+  r.update_tag();bpy.context.view_layer.update()
+  for sign,side in ((1,'Left'),(-1,'Right')):
+   aim(side+'Arm',(sign*.27,-.10,-.96))
+   aim(side+'ForeArm',(sign*.12,-.36,-.93))
+  # Small head turn, nod, tilt, timed to dialogue rather than an exaggerated loop.
+  twist('Head',(0,0,1),.055*math.sin(t*1.22)+(.08 if emotion=='Curious' else 0))
+  twist('Head',(1,0,0),.036*math.sin(t*2.2)+(-.055 if emotion=='Surprised' else .04 if emotion=='Sad' else 0))
+  twist('Head',(0,1,0),.035*math.sin(t*1.1)+(.08 if emotion=='Curious' else 0))
+  # Arms are posed using their existing bones; each digit bends independently.
+  active=gesture
+  if gesture=='Natural':active=['Open palms','Point','Open palms','None'][int(t/2.5)%4]
+  amount=smoothstep(t/.45)*smoothstep((duration-t)/.4)
+  if active!='None':
+   sides=[(1,'Left'),(-1,'Right')] if active=='Open palms' else [(-1,'Right')]
+   for sign,side in sides:
+    d=math.sin(t*3.0)
+    # Open, wave and point all keep the hands in the waist-up composition.
+    upper=Vector((sign*.38,-.22,-.90));lower=Vector((sign*.08,-.70,.68))
+    if active=='Wave':lower=Vector((sign*(.23+.18*d),-.22,.95))
+    elif active=='Point':lower=Vector((-sign*.13,-.88,.45))
+    elif active=='Thumbs up':lower=Vector((sign*.1,-.55,.83))
+    aim(side+'Arm',Vector((sign*.27,-.1,-.96)).lerp(upper,amount))
+    aim(side+'ForeArm',Vector((sign*.12,-.36,-.93)).lerp(lower,amount))
+    aim(side+'Hand',Vector((.55,-.71,.35)) if active=='Point' else lower)
+    if active=='Thumbs up':twist(side+'Hand',(0,1,0),-1.15*amount)
+    if active=='Wave':twist(side+'Hand',(0,1,0),.27*d*amount)
+    curls={'Wave':(.08,.04,.04,.05,.10),'Open palms':(.18,.11,.13,.15,.19),'Point':(.58,.02,.85,.90,.87),'Thumbs up':(.06,.94,.96,.94,.88)}[active]
+    for finger,curl in zip(FINGERS,curls):r[side+'_'+finger+'_Curl']=.11+(curl-.11)*amount
+  r.update_tag();bpy.context.view_layer.update()
+ step(1);return step
