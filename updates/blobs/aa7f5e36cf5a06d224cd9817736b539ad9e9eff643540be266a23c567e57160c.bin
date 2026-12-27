@@ -1,0 +1,1116 @@
+"""Private LAN-only Space With Jason render hub; Python stdlib, no cloud/API keys."""
+from pathlib import Path
+import http.server, socket, socketserver, ipaddress, secrets, json, threading, subprocess, time, re, sys, os, argparse, mimetypes, shutil
+from urllib.parse import urlsplit, parse_qs, quote, unquote
+from urllib.request import urlopen, Request
+import hmac, hashlib
+from http.cookies import SimpleCookie
+
+ROOT=Path(__file__).resolve().parent; OUTPUT=ROOT/'renders';OUTPUT.mkdir(exist_ok=True)
+# Blender's embedded Python does not automatically search the script's folder.
+sys.path.insert(0, str(ROOT))
+from shots import PERMANENT_SHOTS,ORBIT_INTRO_PLAN,BY_NAME,frame_count,LOGOS,CHARACTERS,BUS_CHARACTER,BACKDROPS,HEADWEAR,shuttle_shot,ORBIT_SHOTS,JASON_FACE_SHOTS,DUO_SHOTS,DIRECTOR_SHOTS,LOOP_ORBIT,JASON_EMOTIONS,JASON_GESTURES,jason_talking
+VERSION='4.6.18'; RENDER_REVISION='performance-1-orbit-mc-turntable-framing'; TAIL_IP=None; TAIL_DNS=None; LOCAL_IPS=['127.0.0.1']; PORT=8765; PIN=f'{secrets.randbelow(100000000):08d}'; TOKEN=secrets.token_urlsafe(32)
+LOCK=threading.RLock(); JOB=None; PROC=None; ATTEMPTS={}; MAX_TRIES=8
+WEB_ORIGIN='https://safetyjason78-spirit.github.io'
+ASSET_BASE=WEB_ORIGIN+'/planet-studio/'
+QUEUE_FILE=ROOT/'queue.json'
+QUEUE=[]
+ASSET_CACHE=ROOT/'asset-cache'
+def atomic_json(path,data):
+    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data),encoding='utf8');os.replace(tmp,path)
+def persistent_auth():
+    f=ROOT/'pairing.json'
+    try:
+        t=json.loads(f.read_text(encoding='utf8'))['token']
+        if isinstance(t,str) and re.fullmatch(r'[A-Za-z0-9_-]{43}',t):return t
+    except (OSError,ValueError,KeyError):pass
+    t=secrets.token_urlsafe(32);atomic_json(f,{'token':t});return t
+def save_queue():atomic_json(QUEUE_FILE,QUEUE)
+def active():return bool(JOB and JOB['state'] in ('starting','rendering','cancelling'))
+def load_queue():
+    try:
+        data=json.loads(QUEUE_FILE.read_text(encoding='utf8'))
+        return [x for x in data if isinstance(x,dict) and x.get('preset') in PRESETS and re.fullmatch(r'[0-9a-f]{12}',str(x.get('id','')))]
+    except (OSError,ValueError,TypeError):return []
+def ticket(path):
+    exp=int(time.time())+12*3600
+    sig=hmac.new(TOKEN.encode(),(path+'|'+str(exp)).encode(),hashlib.sha256).hexdigest()
+    return path+'?expires='+str(exp)+'&signature='+sig
+def valid_ticket(path,query):
+    try:
+        exp=int(query['expires'][0]);sig=query['signature'][0]
+        if not time.time()<=exp<=time.time()+43201:return False
+        return hmac.compare_digest(sig,hmac.new(TOKEN.encode(),(path+'|'+str(exp)).encode(),hashlib.sha256).hexdigest())
+    except (KeyError,ValueError,TypeError):return False
+
+PRESETS={'draft':{'label':'Quick preview • 360p / 2 sec','frames':12},'preview':{'label':'720p preview • 12 fps','frames':72},'cinema':{'label':'1080p cinema • 24 fps','frames':144},'4k':{'label':'4K UHD • 24 fps','frames':144}}
+
+PRESETS['8k']={'label':'8K','frames':144}
+import base64
+ART=ROOT/'artwork';ART.mkdir(exist_ok=True)
+def artwork():
+    return [{'id':f.name,'name':f.with_suffix('.txt').read_text(encoding='utf8')} for f in ART.iterdir() if re.fullmatch(r'[0-9a-f]{16}\.(png|jpeg)',f.name) and f.with_suffix('.txt').exists()]
+
+SERENITY_ASSETS = [{'id': 1, 'title': 'Captain’s chair · front view', 'empty': 'Serenity-Explorer-Cockpit-Front.png', 'jason': 'Serenity-Explorer-Cockpit-Front-Commander-Jason.png'}, {'id': 2, 'title': 'Entrance · open', 'empty': 'Serenity-Explorer-Entrance-Open.png'}, {'id': 3, 'title': 'Six-seat passenger cabin', 'empty': 'Serenity-Explorer-Passenger-Cabin.png'}, {'id': 4, 'title': 'Driver-side profile', 'empty': 'Serenity-Explorer-Driver-Profile.png', 'jason': 'Serenity-Explorer-Driver-Profile-Commander-Jason.png'}, {'id': 5, 'title': 'Entrance · closed', 'empty': 'Serenity-Explorer-Entrance-Closed.png'}, {'id': 6, 'title': 'Over-the-shoulder cockpit', 'empty': 'Serenity-Explorer-Over-Shoulder-Cockpit.png', 'jason': 'Serenity-Explorer-Over-Shoulder-Cockpit-Commander-Jason.png'}, {'id': 7, 'title': 'Forward windshield', 'empty': 'Serenity-Explorer-Forward-Windshield.png'}, {'id': 8, 'title': 'Right-side windows', 'empty': 'Serenity-Explorer-Right-Windows.png'}, {'id': 9, 'title': 'Left-side windows', 'empty': 'Serenity-Explorer-Left-Windows.png'}, {'id': 10, 'title': 'Crew briefing area', 'empty': 'Serenity-Explorer-Crew-Briefing.png'}, {'id': 11, 'title': 'Rear cabin toward cockpit', 'empty': 'Serenity-Explorer-Rear-To-Cockpit.png', 'jason': 'Serenity-Explorer-Rear-To-Cockpit-Commander-Jason.png'}, {'id': 12, 'title': 'Mission Control display', 'empty': 'Serenity-Explorer-Mission-Control-Display.png'}, {'id': 13, 'title': 'Passenger eye-level view', 'empty': 'Serenity-Explorer-Passenger-Eye-Level.png'}, {'id': 14, 'title': 'Orbit-height cabin', 'empty': 'Serenity-Explorer-Orbit-Floor-Level.png'}, {'id': 15, 'title': 'Overhead observation bubble', 'empty': 'Serenity-Explorer-Observation-Bubble.png'}]
+SERENITY_FILES = {entry[k] for entry in SERENITY_ASSETS for k in ('empty','jason') if k in entry}
+def serenity_catalog():
+    result=[]
+    for entry in SERENITY_ASSETS:
+        if not (ROOT/'static'/entry['empty']).is_file():continue
+        item={'id':entry['id'],'title':entry['title'],'empty':ticket('/serenity-assets/'+entry['empty'])}
+        if 'jason' in entry and (ROOT/'static'/entry['jason']).is_file():
+            item['jason']=ticket('/serenity-assets/'+entry['jason'])
+        result.append(item)
+    return result
+win_stats=''
+def monitor_windows():
+    global win_stats
+    # Poll hardware providers outside the request and render locks.
+    cmd="""$c=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+$m=Get-CimInstance Win32_OperatingSystem
+$r=[math]::Round(100*(1-$m.FreePhysicalMemory/$m.TotalVisibleMemory))
+$g=(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue | Measure-Object UtilizationPercentage -Maximum).Maximum
+$t=(Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -ErrorAction SilentlyContinue | Where-Object {$_.SensorType -eq 'Temperature' -and $_.Name -in @('CPU Package','GPU Core')} | ForEach-Object {$_.Name+' '+[math]::Round($_.Value)+' C'}) -join ' / '
+$msg="CPU $c% | RAM $r%"
+if($null -ne $g){$msg+=" | GPU peak engine $g%"}
+if($t){$msg+=" | $t"}
+Write-Output $msg"""
+    while True:
+        try:win_stats=subprocess.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',cmd],timeout=20,creationflags=subprocess.CREATE_NO_WINDOW,stderr=subprocess.DEVNULL,text=True).strip()
+        except Exception:win_stats=''
+        time.sleep(8)
+if os.name=='nt' and __name__=='__main__':threading.Thread(target=monitor_windows,daemon=True).start()
+
+def metrics():
+    if win_stats:return win_stats
+    try:
+        import psutil
+        out=f'CPU {psutil.cpu_percent()}% · RAM {psutil.virtual_memory().percent}%'
+    except Exception:out=f'{os.cpu_count()} CPU threads'
+    try:
+        gpu=subprocess.check_output(['nvidia-smi','--query-gpu=utilization.gpu,temperature.gpu','--format=csv,noheader,nounits'],timeout=2,text=True).strip().split(',')
+        out+=f' · GPU {gpu[0]}% {gpu[1]}°C'
+    except Exception:pass
+    return out
+def blender_path():
+    try:
+        import bpy
+        return bpy.app.binary_path
+    except ImportError:
+        return os.environ.get('BLENDER_EXE') or shutil.which('blender') or 'blender'
+
+def addresses():
+    ips={'127.0.0.1'}
+    try:
+        for a in socket.getaddrinfo(socket.gethostname(),None,socket.AF_INET):
+            ip=a[4][0];ip_obj=ipaddress.ip_address(ip)
+            if ip_obj.is_private and not ip_obj.is_link_local:ips.add(ip)
+    except OSError:pass
+    try:
+        # UDP connect selects a local interface; no datagram is sent.
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+            sock.connect(('192.168.1.1',9)); ip=sock.getsockname()[0]
+            if ipaddress.ip_address(ip).is_private:ips.add(ip)
+    except OSError:pass
+    return sorted(ips,key=lambda ip:ip=='127.0.0.1')
+
+TAIL_RANGE=ipaddress.ip_network('100.64.0.0/10')
+def tail_ip(ip):
+    try:return ipaddress.ip_address(ip) in TAIL_RANGE
+    except ValueError:return False
+
+def tailscale_identity():
+    """Obtain the actual identity of the local Tailscale adapter; no user credentials."""
+    candidates=[shutil.which('tailscale'),shutil.which('tailscale.exe')]
+    for var in ('ProgramFiles','ProgramFiles(x86)','LOCALAPPDATA'):
+        base=os.environ.get(var)
+        if base:
+            for sub in ('Tailscale/tailscale.exe','Tailscale IPN/tailscale.exe','Programs/Tailscale/tailscale.exe'):candidates.append(str(Path(base)/sub))
+    for exe in candidates:
+        if not exe or not Path(exe).is_file():continue
+        try:
+            info=json.loads(subprocess.run([exe,'status','--json'],capture_output=True,text=True,timeout=8,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)).stdout)
+            if info.get('BackendState')!='Running':return None,None
+            own=info.get('Self') or {};ips=own.get('TailscaleIPs') or info.get('TailscaleIPs') or [];ip=next((a for a in ips if tail_ip(a)),None)
+            dns=str(own.get('DNSName','')).rstrip('.').lower()
+            if not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net',dns):dns=None
+            return ip,dns
+        except (OSError,ValueError,subprocess.SubprocessError):continue
+    return None,None
+
+def peer_allowed(ip):
+    try:
+        p=ipaddress.ip_address(ip);return p.is_private or p.is_loopback
+    except ValueError:return False
+
+def access_kind(peer,destination,host):
+    """Accept only loopback, the local trusted LAN, or the actual Tailscale interface.
+    A *.ts.net hostname is accepted only from a local Tailscale Serve reverse proxy.
+    Never accept an Internet client's claimed forwarding headers.
+    """
+    h=host.lower();local={f'{ip}:{PORT}' for ip in LOCAL_IPS}|{f'localhost:{PORT}'}
+    if TAIL_DNS and h in {TAIL_DNS,TAIL_DNS+':443'} and peer=='127.0.0.1' and destination=='127.0.0.1':return 'serve'
+    if TAIL_IP and h==f'{TAIL_IP}:{PORT}' and destination==TAIL_IP and tail_ip(peer):return 'tailnet'
+    if h in local and peer_allowed(peer) and destination in LOCAL_IPS:return 'lan'
+    return None
+
+def snapshot():
+    with LOCK:
+        j=dict(JOB) if JOB else {'state':'idle','progress':0,'frame':0,'total':0,'message':'Ready to render'}
+        if active():
+            delta=max(0,j['frame']-j.get('initial_frame',0));j['elapsed']=int(time.time()-j['started'])
+            j['eta']=max(0,int((j['total']-j['frame'])*j['elapsed']/delta)) if delta>=2 and j['frame']<j['total'] else None
+        return j
+
+ARCHIVE=ROOT/'Render Archive'
+ARCHIVE.mkdir(exist_ok=True)
+ARCHIVE_STATE={'state':'idle','message':'PC archive ready','copied':0,'total':0}
+ARCHIVE_LOCK=threading.Lock()
+THUMB_LOCK=threading.Semaphore(2)
+# External storage: only OS-discovered local volumes, identified by serial number.
+STORAGE_FILE=ROOT/'render-storage.json'
+STORAGE_LOCK=threading.Lock()
+STORAGE_STATUS={'state':'idle','message':'No transfer running'}
+APP_BACKUP_LOCK=threading.Lock()
+APP_BACKUP_STATUS={'state':'idle','message':'Select an external drive to start automatic app backups'}
+DRIVE_CACHE=(0,[])
+MIN_RENDER_FREE=512*1024*1024
+def safe_local(p,root):
+    try:
+        if not p.resolve().is_relative_to(root.resolve()):return False
+        for a in [p,*p.parents]:
+            if a.is_symlink() or (hasattr(a,'is_junction') and a.is_junction()):return False
+            if a==root:return True
+    except OSError:pass
+    return False
+def local_drives(force=False):
+    global DRIVE_CACHE
+    if not force and time.monotonic()-DRIVE_CACHE[0]<8:return DRIVE_CACHE[1]
+    result=[]
+    if os.name=='nt':
+        import ctypes
+        k=ctypes.windll.kernel32
+        for n in range(26):
+            if not k.GetLogicalDrives() & (1<<n):continue
+            drive=chr(65+n)+':\\'
+            if k.GetDriveTypeW(ctypes.c_wchar_p(drive)) not in (2,3):continue
+            try:
+                label=ctypes.create_unicode_buffer(261);filesystem=ctypes.create_unicode_buffer(64);serial=ctypes.c_ulong()
+                if not k.GetVolumeInformationW(ctypes.c_wchar_p(drive),label,261,ctypes.byref(serial),None,None,filesystem,64):continue
+                usage=shutil.disk_usage(drive)
+                if drive.upper()==ROOT.anchor.upper():continue
+                result.append({'id':f'{serial.value:08x}','drive':drive,'label':label.value or drive,'filesystem':filesystem.value,'free':usage.free,'total':usage.total})
+            except OSError:continue
+    DRIVE_CACHE=(time.monotonic(),result)
+    return result
+def storage_cfg():
+    try:
+        x=json.loads(STORAGE_FILE.read_text(encoding='utf8'))
+        if isinstance(x,dict) and isinstance(x.get('known'),list):return x
+    except (OSError,ValueError):pass
+    return {'selected':None,'known':[]}
+def volume_path(volume):
+    return Path(volume['drive'])/'Space With Jason Render Storage'
+def selected_volume():
+    cfg=storage_cfg()
+    return next((d for d in local_drives() if d['id']==cfg.get('selected')),None)
+def external_roots(kind):
+    cfg=storage_cfg();ids=set(cfg['known'])
+    volumes=sorted((d for d in local_drives() if d['id'] in ids),key=lambda d:d['id']!=cfg.get('selected'))
+    roots=[]
+    for d in volumes:
+        store=volume_path(d);p=store/kind
+        if p.is_dir() and safe_local(p,Path(d['drive'])):roots.append(p)
+    return roots
+def output_roots():return external_roots('renders')+[OUTPUT]
+def archive_roots():return external_roots('Render Archive')+[ARCHIVE]
+def choose_target(kind):
+    cfg=storage_cfg()
+    if not cfg.get('selected'):return OUTPUT if kind=='renders' else ARCHIVE
+    v=selected_volume()
+    if not v:raise OSError('Selected external render drive is disconnected. Reconnect it; no fallback to the PC disk.')
+    p=volume_path(v)/('renders' if kind=='renders' else 'Render Archive')
+    if not safe_local(p,Path(v['drive'])):raise OSError('Storage path is linked or unsafe.')
+    p.mkdir(parents=True,exist_ok=True);return p
+def render_folder(jid):
+    for root in output_roots():
+        p=root/jid
+        if p.is_dir() and safe_local(p,root):return p
+    return OUTPUT/jid
+def combined_glob(pattern):
+    seen=set()
+    for root in output_roots():
+        try:
+            for p in root.glob(pattern):
+                if p.parent.name not in seen and safe_local(p,root):
+                    seen.add(p.parent.name);yield p
+        except OSError:continue
+def storage_check(path):
+    try:
+        free=shutil.disk_usage(path).free
+        if free<MIN_RENDER_FREE:
+            return f'Low disk space on {path.anchor or path} ({free/1073741824:.2f} GB free). Destination: {path}. Saved frames are protected.'
+    except OSError:return f'Render storage unavailable at {path}. Reconnect the drive.'
+    return ''
+def storage_info():
+    cfg=storage_cfg();v=selected_volume();location=volume_path(v)/'renders' if v else OUTPUT
+    try:free=shutil.disk_usage(location).free if not cfg.get('selected') or v else None
+    except OSError:free=None
+    return {'selected':cfg.get('selected'),'drives':local_drives(),'connected':not cfg.get('selected') or v is not None,'location':str(location) if v or not cfg.get('selected') else 'External drive disconnected','free':free,'systemFree':shutil.disk_usage(ROOT).free,'filesystem':v.get('filesystem','') if v else '', 'transfer':dict(STORAGE_STATUS),'backup':dict(APP_BACKUP_STATUS)}
+def select_storage(key):
+    if active() or STORAGE_LOCK.locked() or ARCHIVE_LOCK.locked() or APP_BACKUP_LOCK.locked():return False,'Wait for your current render or disk operation to finish.'
+    v=next((d for d in local_drives(True) if d['id']==key),None)
+    if not v:return False,'Select a connected local external drive.'
+    base=volume_path(v)
+    if not safe_local(base,Path(v['drive'])):return False,'Unsafe storage directory.'
+    try:
+        for sub in ('renders','Render Archive','App Backup'): (base/sub).mkdir(parents=True,exist_ok=True)
+        cfg=storage_cfg();cfg['selected']=key;cfg['known']=list(dict.fromkeys([*cfg['known'],key]));atomic_json(STORAGE_FILE,cfg)
+        JOB_STATUS.clear();STORAGE_STATUS.update(state='idle',message='External drive selected. Saved renders will move automatically when resumed.',id=None)
+        APP_BACKUP_EVENT.set()
+    except OSError as e:return False,'Could not configure external storage: '+str(e)[:120]
+    return True,'External render drive selected. New renders and selected backups will use it.'
+def digest_file(p):
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
+    return h.hexdigest()
+def verified_copy(src,dst):
+    dst.parent.mkdir(parents=True,exist_ok=True)
+    tmp=dst.with_name(dst.name+'.'+secrets.token_hex(5)+'.tmp')
+    try:
+        before=src.stat()
+        shutil.copy2(src,tmp)
+        if before.st_size!=tmp.stat().st_size or digest_file(src)!=digest_file(tmp) or src.stat().st_mtime_ns!=before.st_mtime_ns:raise OSError('File changed or failed verification: '+src.name)
+        os.replace(tmp,dst)
+    finally:tmp.unlink(missing_ok=True)
+def transfer_render(src,dest):
+    # Move an exact directory snapshot; no original file is removed before verification.
+    if not selected_volume():raise OSError('External drive disconnected; original preserved.')
+    if not safe_local(src,src.parent) or not safe_local(dest,dest):raise OSError('Unsafe render folder.')
+    final=dest/src.name
+    paths=list(src.rglob('*'))
+    if any(not safe_local(p,src) for p in paths):raise OSError('A render folder contains a linked path; original preserved.')
+    files=[p for p in paths if p.is_file()]
+    if final.exists():
+        # Never overwrite a newer or differing render. Only remove a byte-identical duplicate.
+        if not safe_local(final,dest) or not all(safe_local(final/p.relative_to(src),final) and (final/p.relative_to(src)).is_file() and digest_file(p)==digest_file(final/p.relative_to(src)) for p in files):
+            raise OSError('Destination already contains a different render; original preserved.')
+        if not selected_volume():raise OSError('External drive disconnected; original preserved.')
+        shutil.rmtree(src);return final
+    need=sum(p.stat().st_size for p in files);free=shutil.disk_usage(dest).free
+    if free<need+MIN_RENDER_FREE:raise OSError(f'Not enough space to move this render to {dest.anchor or dest}: {free/1073741824:.2f} GB free; {need/1073741824:.2f} GB required plus render reserve.')
+    stage=dest/('.transfer-'+src.name+'-'+secrets.token_hex(4));stage.mkdir()
+    try:
+        for p in files:verified_copy(p,stage/p.relative_to(src))
+        if not selected_volume():raise OSError('External drive disconnected; original preserved.')
+        if final.exists():raise OSError('Destination appeared during transfer; original preserved.')
+        os.replace(stage,final)
+        for p in files:
+            q=final/p.relative_to(src)
+            if not q.is_file() or digest_file(p)!=digest_file(q):raise OSError('Final copy verification failed; original preserved.')
+        if not selected_volume():raise OSError('External drive disconnected; original preserved.')
+        shutil.rmtree(src);return final
+    finally:
+        if stage.exists() and safe_local(stage,dest):shutil.rmtree(stage,ignore_errors=True)
+def schedule_resume_transfer(src,dest):
+    if STORAGE_STATUS.get('state')=='failed' and STORAGE_STATUS.get('id')==src.name:return False,'Storage transfer failed: '+STORAGE_STATUS['message']+' — tap Move existing renders to retry.'
+    if not STORAGE_LOCK.acquire(False):return False,'Storage transfer in progress.'
+    STORAGE_STATUS.update(state='copying',message=f'Moving saved frames to {dest} before resuming…',id=src.name,done=0,total=1)
+    def worker():
+        try:
+            transfer_render(src,dest)
+            STORAGE_STATUS.update(state='complete',message='Saved render moved and verified. Resuming on external drive.',done=1)
+        except Exception as e:STORAGE_STATUS.update(state='failed',message=str(e)[:180])
+        finally:STORAGE_LOCK.release()
+    threading.Thread(target=worker,daemon=True).start()
+    return False,'Storage transfer in progress. Saved frames are being moved to the selected drive.'
+def move_existing():
+    with LOCK:
+        if active() or ARCHIVE_LOCK.locked():return False,'Wait until the current render or video backup finishes.'
+        if not storage_cfg().get('selected'):return False,'Select an external drive first.'
+        try:dest=choose_target('renders')
+        except OSError as e:return False,str(e)
+        if not STORAGE_LOCK.acquire(False):return False,'A storage transfer is already running.'
+        STORAGE_STATUS.update(state='copying',message='Moving existing renders with verification…',id=None,done=0,total=0)
+    def worker():
+        try:
+            folders=[p for p in OUTPUT.iterdir() if p.is_dir() and re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}',p.name) and safe_local(p,OUTPUT)]
+            STORAGE_STATUS['total']=len(folders);failed=[]
+            for src in folders:
+                try:transfer_render(src,dest);STORAGE_STATUS['done']+=1
+                except Exception as e:failed.append(src.name+': '+str(e)[:130])
+            if failed:STORAGE_STATUS.update(state='failed',message=f'{len(failed)} render(s) could not move. Originals retained. '+failed[0][:140])
+            else:STORAGE_STATUS.update(state='complete',message='Existing renders transferred and verified. Resume saved frames or play finished videos.')
+        except Exception as e:STORAGE_STATUS.update(state='failed',message=str(e)[:180])
+        finally:STORAGE_LOCK.release()
+    threading.Thread(target=worker,daemon=True).start();return True,'Moving existing renders. Originals are removed only after verified copies exist.'
+APP_BACKUP_EVENT=threading.Event()
+def app_backup_once():
+    v=selected_volume()
+    if not v:return
+    if not APP_BACKUP_LOCK.acquire(False):return
+    try:
+        base=volume_path(v)/'App Backup'/'Current'
+        if not safe_local(base,Path(v['drive'])):raise OSError('Unsafe app backup path.')
+        base.mkdir(parents=True,exist_ok=True)
+        skip={'renders','trash','Render Archive','thumbnail-cache','asset-cache','.swj-updates','__pycache__','.private'}
+        files=[]
+        for root,dirs,names in os.walk(ROOT,followlinks=False):
+            folder=Path(root)
+            dirs[:]=[d for d in dirs if d not in skip and not d.startswith('backup-remote-updates') and safe_local(folder/d,ROOT)]
+            for name in names:
+                p=folder/name
+                if name in ('pairing.json','active.json','.env') or name.endswith(('.tmp','.pyc','.log','.pem','.key')) or not safe_local(p,ROOT):continue
+                if p.is_file():files.append(p)
+        APP_BACKUP_STATUS.update(state='copying',message='Backing up installed app, scenes and settings…',done=0,total=len(files))
+        for p in files:
+            if active() or STORAGE_LOCK.locked() or ARCHIVE_LOCK.locked() or not selected_volume():
+                APP_BACKUP_STATUS.update(state='waiting',message='App backup paused until workstation is idle.');return
+            dest=base/p.relative_to(ROOT)
+            if not safe_local(dest,base):raise OSError('Unsafe backup entry.')
+            # Verify each changed file. Unchanged files from a verified copy need no repeat write.
+            if not dest.is_file() or p.stat().st_size!=dest.stat().st_size or p.stat().st_mtime_ns!=dest.stat().st_mtime_ns:verified_copy(p,dest)
+            APP_BACKUP_STATUS['done']+=1
+        atomic_json(base.parent/'last-verified.json',{'version':VERSION,'files':len(files),'time':int(time.time())})
+        APP_BACKUP_STATUS.update(state='complete',message='App backup synchronized and verified.',time=int(time.time()))
+    except Exception as e:APP_BACKUP_STATUS.update(state='failed',message=str(e)[:180])
+    finally:APP_BACKUP_LOCK.release()
+def app_backup_loop():
+    while True:
+        if not active() and not STORAGE_LOCK.locked() and not ARCHIVE_LOCK.locked() and selected_volume():
+            app_backup_once()
+        APP_BACKUP_EVENT.wait(60 if APP_BACKUP_STATUS.get('state') in ('waiting','failed','idle') else 3600);APP_BACKUP_EVENT.clear()
+
+def render_category(cfg):
+    angle=cfg.get('angle','')
+    if angle in PERMANENT_SHOTS:return angle.split(' · ',1)[0]
+    if angle in DUO_SHOTS:return 'Jason and Orbit'
+    if angle in ORBIT_SHOTS or angle.startswith('Orbit'):return 'Orbit'
+    if angle in JASON_FACE_SHOTS or angle.startswith('Commander Jason'):return 'Commander Jason'
+    return 'Space and shuttle'
+def scene_tags(p):
+    try:cfg=json.loads((p/'manifest.json').read_text(encoding='utf8'))
+    except (OSError,ValueError):cfg={}
+    return {'category':render_category(cfg),'episode':str(cfg.get('episode',''))[:80],'scene':str(cfg.get('sceneName',''))[:80],'angle':str(cfg.get('angle',''))[:120],'episodeClip':cfg.get('episodeClip') is True}
+def archive_safe(p):
+    return any(safe_local(p,root) and p.is_file() for root in archive_roots())
+def archive_catalog():
+    result={}
+    for root in archive_roots():
+        for p in root.rglob('*.mp4'):
+            if len(result)>=3000:break
+            try:
+                if not archive_safe(p) or p.stat().st_size<1024:continue
+                relative=p.relative_to(root);key='archive-'+hashlib.sha256((('' if root==ARCHIVE else str(root)+'|')+str(relative)).encode()).hexdigest()[:16]
+                category=relative.parts[0] if len(relative.parts)>1 else 'Archive'
+                meta={};sidecar=p.parent/'archive.json'
+                if archive_safe(sidecar):
+                    try:meta=json.loads(sidecar.read_text(encoding='utf8'))
+                    except (OSError,ValueError):pass
+                if re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}',p.parent.name) and not meta.get('original'):continue
+                result[key]=(p,{'id':key,'title':str(meta.get('title') or p.stem),'size':p.stat().st_size,'url':'/archive/'+key+'/video.mp4','category':category,'episode':str(meta.get('episode','')),'scene':str(meta.get('scene','')),'angle':str(meta.get('angle','')),'archived':True,'original':str(meta.get('original',''))})
+            except (OSError,ValueError):continue
+    return result
+def active_movies():
+    items=[]
+    for p in sorted(combined_glob('*/shuttle-two-*.mp4'),key=lambda f:f.stat().st_mtime,reverse=True):
+        try:
+            if p.stat().st_size<1024 or not (p.parent/'complete.json').is_file():continue
+            jid=p.parent.name
+            if JOB and JOB['id']==jid and JOB['state']!='complete':continue
+            if not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}',jid):continue
+            items.append({'title':(p.parent/'title.txt').read_text(encoding='utf8') if (p.parent/'title.txt').exists() else '', 'id':jid,'file':p.name,'size':p.stat().st_size,'url':f'/movies/{jid}/{p.name}',**scene_tags(p.parent)})
+        except OSError:continue
+    return items
+def find_movies():
+    items=active_movies();ids={m['id'] for m in items};arch=archive_catalog()
+    backed={m['original'] for _,m in arch.values() if m['original']}
+    for m in items:
+        m['archived']=m['id'] in backed
+        m['thumb']=f"/thumb/{m['id']}.jpg"
+    for p,m in arch.values():
+        if m['original'] in ids:continue
+        m['thumb']=f"/thumb/{m['id']}.jpg";items.append(m)
+    return items
+def archive_one(jid):
+    movies=[m for m in active_movies() if m['id']==jid]
+    if len(movies)!=1:return False,'Choose a completed PC render first.'
+    if STORAGE_LOCK.locked():return False,'Wait for the render transfer to finish.'
+    if not ARCHIVE_LOCK.acquire(blocking=False):return False,'Archive backup already running.'
+    def worker():
+        try:
+            ARCHIVE_STATE.update(state='copying',message='Copying selected completed export…',copied=0,total=len(movies),id=jid)
+            import hashlib
+            def digest(p):
+                h=hashlib.sha256()
+                with p.open('rb') as f:
+                    for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
+                return h.hexdigest()
+            for m in movies:
+                # Fixed category; episode label sanitized to a single directory.
+                ep=re.sub(r'[^A-Za-z0-9 _.-]','_',m.get('episode','')).strip(' .')[:60] or 'Unsorted episodes'
+                if ep in ('.','..'):ep='Unsorted episodes'
+                root=choose_target('archive');dest=root/m['category']/ep/m['id'];dest.mkdir(parents=True,exist_ok=True)
+                if not safe_local(dest,root):raise RuntimeError('Unsafe archive path')
+                for base in (m['file'],'alpha.mov','frames.zip'):
+                    src=render_folder(m['id'])/base
+                    if not src.is_file():
+                        if base==m['file']:raise RuntimeError('Original video no longer exists.')
+                        continue
+                    dst=dest/base
+                    if dst.is_file() and src.stat().st_size==dst.stat().st_size and digest(src)==digest(dst):continue
+                    tmp=dest/(base+'.'+secrets.token_hex(4)+'.tmp')
+                    try:
+                        shutil.copy2(src,tmp)
+                        if src.stat().st_size!=tmp.stat().st_size or digest(src)!=digest(tmp):raise RuntimeError('Archive copy verification failed.')
+                        os.replace(tmp,dst)
+                    finally:tmp.unlink(missing_ok=True)
+                atomic_json(dest/'archive.json',{'original':m['id'],'title':m['title'],'episode':m['episode'],'scene':m['scene'],'angle':m['angle']})
+                ARCHIVE_STATE['copied']+=1
+            ARCHIVE_STATE.update(state='complete',message='Verified archive backup complete.')
+        except Exception as e:ARCHIVE_STATE.update(state='failed',message=str(e)[:160])
+        finally:ARCHIVE_LOCK.release()
+    threading.Thread(target=worker,daemon=True).start()
+    return True,'Archive backup started. Your original renders are protected.'
+def thumbnail(jid):
+    cache=ROOT/'thumbnail-cache';cache.mkdir(exist_ok=True);dst=cache/(jid+'.jpg')
+    if dst.is_file():return dst
+    if jid.startswith('archive-'):
+        rec=archive_catalog().get(jid);src=rec[0] if rec else None
+    else:
+        rec=next((m for m in active_movies() if m['id']==jid),None);src=render_folder(jid)/rec['file'] if rec else None
+    if not src or not src.is_file() or not shutil.which('ffmpeg'):return None
+    if not THUMB_LOCK.acquire(timeout=3):return None
+    try:
+        if dst.is_file():return dst
+        tmp=cache/(jid+'-'+secrets.token_hex(4)+'.jpg')
+        try:
+            subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-ss','0.3','-i',str(src),'-frames:v','1','-vf','scale=240:-2','-q:v','5',str(tmp)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),check=True)
+            if tmp.is_file():os.replace(tmp,dst);return dst
+        finally:tmp.unlink(missing_ok=True)
+    except (OSError,subprocess.SubprocessError):return None
+    finally:THUMB_LOCK.release()
+
+def render_error(folder):
+    try:
+        with (folder/'render.log').open('rb') as f:
+            f.seek(0,2);f.seek(max(0,f.tell()-32768));tail=f.read().decode('utf-8','replace')
+        for line in reversed(tail.splitlines()):
+            line=line.strip()
+            if line.startswith('Error: script failed, file:'):continue
+            if re.match(r'(?:[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception):|Error:|Fatal error|SWJ_ERROR)',line):
+                return line[:420]
+    except OSError:pass
+    return ''
+
+def resumable_jobs():
+    items=[]
+    for f in sorted(combined_glob('*/manifest.json'),reverse=True):
+        try:
+            jid=f.parent.name
+            if not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}',jid):continue
+            if (f.parent/'complete.json').exists():continue
+            if JOB and JOB.get('id')==jid and JOB.get('state') in ('starting','rendering','cancelling'):continue
+            m=json.loads(f.read_text(encoding='utf8'))
+            if not (m.get('version') in ('2.0.0','3.0.0','4.0.0','4.1.0','4.2.0','4.2.1','4.3.0','4.3.1','4.4.0','4.5.0','4.5.1','4.5.2','4.5.3','4.5.4','4.5.5','4.6.0','4.6.1','4.6.2','4.6.3','4.6.4','4.6.5','4.6.6','4.6.7',VERSION) or re.fullmatch(r'4\.6\.\d+',str(m.get('version','')))) or m.get('preset') not in PRESETS:continue
+            frames=len(list((f.parent/'frames').glob('frame-[0-9][0-9][0-9][0-9].png')))
+            items.append({'id':jid,'angle':m.get('angle','Orbit'),'backdrop':m.get('backdrop'),'preset':m['preset'],'frame':frames,'total':frame_count(m,m['preset']),'error':render_error(f.parent),'location':str(f.parent),'greenScreen':m.get('greenScreen') is True})
+        except (OSError,ValueError,KeyError):continue
+    return items
+
+BACKUP=ROOT/'asset-backup';BACKUP.mkdir(exist_ok=True)
+def backed_assets():
+    result=[]
+    for f in BACKUP.glob('*.json'):
+        try:
+            if not re.fullmatch(r'[0-9a-f]{64}',f.stem):continue
+            d=json.loads(f.read_text(encoding='utf8'))
+            if (BACKUP/(f.stem+'.png')).is_file() or (BACKUP/(f.stem+'.jpeg')).is_file():result.append({'id':f.stem,'name':str(d.get('name','Asset'))[:130]})
+        except (OSError,ValueError):continue
+    return sorted(result,key=lambda x:x['name'].lower())
+def discard_unfinished(jid):
+    if STORAGE_LOCK.locked():return False,'Render transfer in progress.'
+    with LOCK:
+        if not isinstance(jid,str) or not re.fullmatch(r'[0-9]{8}-[0-9]{6}-[a-f0-9]{6}',jid):return False,'Unknown unfinished render.'
+        folder=render_folder(jid)
+        if folder.is_symlink() or (folder/'complete.json').exists():return False,'Completed renders are protected.'
+        if active() and JOB.get('id')==jid:return False,'Stop the active render first.'
+        if jid not in {r['id'] for r in resumable_jobs()}:return False,'Saved render no longer exists.'
+        # Remove only the validated unfinished folder. Never recurse through a directory junction.
+        if any(x.is_symlink() or (hasattr(x,'is_junction') and x.is_junction()) for x in [folder,*folder.rglob('*')]):return False,'Unsafe linked render folder; delete manually.'
+        QUEUE[:]=[x for x in QUEUE if x.get('resume')!=jid];save_queue()
+        try:
+            f=ROOT/'active.json'
+            if f.exists() and json.loads(f.read_text()).get('resume')==jid:f.unlink()
+        except (OSError,ValueError):pass
+        try:shutil.rmtree(folder)
+        except OSError:return False,'Could not delete all saved files.'
+    return True,'Unfinished render deleted.'
+def queue_job(preset,resume=None,settings=None,persist=True):
+    settings=settings or {}
+    angle=settings.get('angle','Orbit');fps=settings.get('fps',0);fmt=settings.get('fmt','mp4')
+    if not isinstance(angle,str) or angle not in BY_NAME or type(fps)!=int or fps not in (0,24,30,60) or fmt not in ('mp4','mov','png'):return False,'Invalid shot settings'
+    green=settings.get('greenScreen',False)
+    if type(green)!=bool:return False,'Invalid green screen setting.'
+    backdrop=None if green else settings.get('backdrop')
+    headwear=settings.get('headwear','Bare head')
+    if backdrop is not None:
+        if not isinstance(backdrop,str) or not shuttle_shot(angle) or settings.get('cleanPlanet') is True:return False,'Background not available for this shot.'
+        if backdrop not in BACKDROPS and not (backdrop.startswith('art:') and backdrop[4:] in {x['id'] for x in backed_assets()}):return False,'Unknown background.'
+    if headwear not in HEADWEAR:return False,'Invalid headwear.'
+    dialogue=settings.get('dialogue','');emotion=settings.get('emotion','Auto');gesture=settings.get('gesture','Natural');rate=settings.get('speechRate',0)
+    if (angle in JASON_FACE_SHOTS or angle in DIRECTOR_SHOTS) and not resume:
+        if emotion not in JASON_EMOTIONS or gesture not in JASON_GESTURES or type(rate)!=int or rate not in (-2,-1,0,1,2):return False,'Invalid expression, gesture or speech speed.'
+        if not isinstance(dialogue,str) or len(dialogue)>(1200 if angle=='Orbit · Dialogue Director' else 600):return False,'Dialogue is too long.'
+        dialogue=dialogue.strip()
+        if jason_talking(angle) and not dialogue:return False,'Enter dialogue first.'
+        if angle=='Orbit · Dialogue Director':
+            from speech_prepare import parse_script
+            try:parse_script(dialogue)
+            except ValueError as e:return False,str(e)
+        headwear='Bare head'
+    else:dialogue='';emotion='Auto';gesture='Natural';rate=0
+    if preset=='draft':fmt='mp4';fps=0
+    tags={}
+    if settings.get('episodeClip') is True:
+        if preset!='4k' or fps!=30 or fmt!='mp4':return False,'Episode shots require 4K MP4 at 30 FPS.'
+        if not jason_talking(angle) and angle not in DIRECTOR_SHOTS and frame_count({'angle':angle,'fps':30},'4k')!=180:return False,'Choose a six-second shot for the episode.'
+        tags['episodeClip']=True
+    for k in ('episode','sceneName'):
+        v=settings.get(k,'')
+        if not isinstance(v,str) or len(v)>80:return False,'Episode and scene names must be at most 80 characters.'
+        tags[k]=v.strip()
+    director={}
+    if angle in DIRECTOR_SHOTS and not resume:
+        pose=settings.get('companionPose','Holding');mood=settings.get('orbitMood','Loved');action=settings.get('orbitAction','Idle');duration=settings.get('duration',6)
+        if pose not in ('Holding','Beside Jason') or mood not in ('Loved','Happy','Curious','Annoyed','Surprised','Sleepy','Eating') or action not in ('Idle','Wave','Dance','Snack') or type(duration)!=int or duration not in (6,10,15,30):return False,'Invalid character direction.'
+        if pose=='Holding' and action=='Dance':return False,'Choose Beside Jason for dancing.'
+        director={'companionPose':pose,'orbitMood':mood,'orbitAction':action,'duration':duration}
+    camera=settings.get('camera')
+    camera_cfg={}
+    if camera is not None:
+        if not isinstance(camera,dict) or angle not in {*ORBIT_SHOTS,*JASON_FACE_SHOTS,*CHARACTERS}:return False,'Camera controls are available for character shots.'
+        yaw=camera.get('yaw',0);pitch=camera.get('pitch',0);zoom=camera.get('zoom',100);motion=camera.get('motion','Static')
+        if any(type(v)!=int for v in (yaw,pitch,zoom)) or not -75<=yaw<=75 or not -25<=pitch<=25 or not 60<=zoom<=150 or motion not in ('Static','Push in','Pull back','Orbit'):return False,'Invalid camera controls.'
+        camera_cfg={'camera':{'yaw':yaw,'pitch':pitch,'zoom':zoom,'motion':motion}}
+    if fmt=='mov' and not shutil.which('ffmpeg'):return False,'FFmpeg required'
+    if angle=='Earth only' and fmt!='mp4':return False,'Earth only requires MP4'
+    if not isinstance(preset,str) or preset not in PRESETS:return False,'Unknown quality setting.'
+    with LOCK:
+        if len(QUEUE)>=20:return False,'Queue is full.'
+        if resume:
+            if not isinstance(resume,str):return False,'Saved render is not available.'
+            saved=next((r for r in resumable_jobs() if r['id']==resume and r['preset']==preset),None)
+            if saved is None:return False,'Saved render is not available.'
+            if any(x.get('resume')==resume for x in QUEUE):return False,'That render is already queued.'
+            angle=saved['angle'];green=saved['greenScreen'];backdrop=saved.get('backdrop')
+        if settings.get('alignment','center') not in ('left','center','right'):return False,'Unknown placement'
+        entry={**tags,**director,**camera_cfg,'loopMotion':angle in LOOP_ORBIT,'dialogue':dialogue,'emotion':emotion,'gesture':gesture,'speechRate':rate,'greenScreen':green,'backdrop':backdrop,'headwear':headwear,'alignment':settings.get('alignment','center'),'cleanPlanet':settings.get('cleanPlanet') is True,'angle':angle,'fps':fps,'fmt':fmt,'id':secrets.token_hex(6),'preset':preset,'resume':resume,'added':time.time()}
+        QUEUE.append(entry)
+        if persist:save_queue()
+    return True,'Added to the PC render queue.'
+
+def queue_batch(items):
+    if not isinstance(items,list) or not 1<=len(items)<=20:return False,'Select up to 20 shots.'
+    with LOCK:
+        if len(items)+len(QUEUE)>20:return False,'The render queue allows 20 jobs.'
+        before=len(QUEUE)
+        try:
+            for entry in items:
+                if not isinstance(entry,dict):raise ValueError('Invalid batch item.')
+                ok,msg=queue_job(entry.get('preset'),settings=entry,persist=False)
+                if not ok:raise ValueError(msg)
+            save_queue()
+        except Exception as e:
+            del QUEUE[before:];return False,str(e)[:180]
+    return True,f'Added {len(items)} shots to the PC queue.'
+
+# Auto-update thread keeps network/download I/O outside the render lock.
+import swj_updater as UP
+UP_EVENT=threading.Event()
+UP_LOCK=threading.RLock()
+UP_STAGE_LOCK=threading.Lock()
+UP_RUNTIME={'phase':'starting','message':'Checking for updates…','available':None,'mandatory':True}
+UP_FORCE=False
+UP_RESTART=False
+UP_SUPERVISED=os.environ.get('SWJ_SUPERVISED')=='1'
+def update_blocked():
+    return UP_RESTART or (os.environ.get('SWJ_PENDING_RELEASE')=='1' and (UP.DIR/'transaction.json').exists())
+def update_snapshot():
+    with UP_LOCK:
+        return {**UP_RUNTIME,**UP.state(),'auto':True,'supported':UP_SUPERVISED}
+def update_message(phase,msg,**kv):
+    with UP_LOCK:UP_RUNTIME.update(phase=phase,message=msg,**kv)
+def update_action(kind,data):
+    global UP_FORCE
+    if not UP_SUPERVISED:return False,'Start Render Hub with its updated shortcut.'
+    if kind=='auto':
+        if type(data.get('enabled')) is not bool:return False,'Invalid setting.'
+        with UP_LOCK:
+            st=UP.state();st['auto']=True;UP.save_state(st)
+        if not data['enabled']:return False,'Automatic verified PC updates are required.'
+    elif kind=='apply':
+        with UP_LOCK:UP_FORCE=True
+    UP_EVENT.set();return True,'Update request received.'
+def update_loop(server):
+    global UP_FORCE,UP_RESTART
+    # Let the supervisor finish its startup health check before changing state.
+    time.sleep(3)
+    next_check=0
+    with UP_LOCK:
+        st=UP.state();st['auto']=True;UP.save_state(st)
+    while not UP_RESTART:
+        if update_blocked():
+            time.sleep(1);continue
+        try:
+            with UP_STAGE_LOCK:
+                folder,staged=UP.staged()
+                if staged:
+                    if staged['sequence']<=UP.state()['sequence']:
+                        UP.clear_stage();staged=None
+                    else:
+                        update_message('waiting','Verified update ready. Waiting for current render to finish.',available={'sequence':staged['sequence'],'version':staged['version'],'notes':staged['notes']})
+            if staged:
+                with LOCK:
+                    # Pause queue dispatch without stopping or discarding the current job.
+                    if not active() and not ARCHIVE_LOCK.locked() and not STORAGE_LOCK.locked() and not APP_BACKUP_LOCK.locked():
+                        UP_RESTART=True
+                        UP.put_json(UP.DIR/'restart.json',{'sequence':staged['sequence']})
+                if UP_RESTART:
+                    update_message('restarting','Installing verified update; Render Hub will reconnect.')
+                    server.shutdown();return
+                time.sleep(.7);continue
+            if time.monotonic()>=next_check or UP_EVENT.is_set():
+                UP_EVENT.clear();next_check=time.monotonic()+60
+                with UP_LOCK:force=UP_FORCE;UP_FORCE=False
+                update_message('checking','Checking verified release channel…')
+                raw,m=UP.get_channel();st=UP.state()
+                if m['sequence']<=st['sequence']:
+                    update_message('current','PC is up to date.',available=None)
+                elif m['sequence']==st['blocked'] and not force:
+                    update_message('failed','Previous update was rolled back. Tap Update PC to retry.',available={'sequence':m['sequence'],'version':m['version'],'notes':m['notes']})
+                else:
+                    available={'sequence':m['sequence'],'version':m['version'],'notes':m['notes']}
+                    update_message('available','Verified update available.',available=available)
+                    if True:  # Signed updates are mandatory; rollback safeguards still apply.
+                        with UP_STAGE_LOCK:
+                            _,existing=UP.staged()
+                            if not existing:
+                                UP.stage(raw,m,explicit=force,progress=lambda msg:update_message('downloading',msg,available=available))
+                        update_message('waiting','Verified update ready; finishing the current render.',available=available)
+                        continue
+        except Exception as e:
+            update_message('offline','Update check postponed: '+str(e)[:150])
+            next_check=time.monotonic()+60
+        UP_EVENT.wait(1)
+def upload_update(handler):
+    if not UP_SUPERVISED:return handler.reply(409,{'error':'Start the updated Render Hub shortcut.'})
+    if update_blocked():return handler.reply(409,{'error':'An update is already installing.'})
+    try:
+        size=int(handler.headers.get('Content-Length','0'))
+        if not 0<size<=UP.MAX_TOTAL+UP.MAX_MANIFEST+1024*1024:raise ValueError('Signed update package exceeds limit')
+    except (TypeError,ValueError) as e:return handler.reply(400,{'error':str(e)})
+    UP.DIR.mkdir(exist_ok=True)
+    f=UP.DIR/('upload-'+secrets.token_hex(8)+'.zip')
+    try:
+        with UP_STAGE_LOCK:
+            _,existing=UP.staged()
+            if existing:raise ValueError('Another update is already staged')
+            with f.open('wb') as out:
+                remaining=size
+                while remaining:
+                    block=handler.rfile.read(min(1024*1024,remaining))
+                    if not block:raise ValueError('Incomplete update upload')
+                    out.write(block);remaining-=len(block)
+            m=UP.stage_package(f,progress=lambda msg:update_message('downloading',msg))
+        UP_EVENT.set()
+        return handler.reply(202,{'message':'Signed update received. Installation waits for the current render.'})
+    except Exception as e:return handler.reply(400,{'error':str(e)[:200]})
+    finally:f.unlink(missing_ok=True)
+
+JOB_STATUS={}
+def queue_loop():
+    while True:
+        try:
+            with LOCK:
+                if QUEUE and not active() and not STORAGE_LOCK.locked() and not update_blocked() and not (UP_SUPERVISED and UP.load_json(UP.DIR/'staged.json')):
+                    entry=QUEUE[0]
+                    ok,msg=start_job(entry['preset'],entry.get('resume'),entry)
+                    if not ok and (msg=='Verified PC update is waiting to install.' or msg.startswith(('Low disk space','Render storage unavailable','Selected external render drive','Storage transfer'))):
+                        JOB_STATUS['message']=msg
+                    else:
+                        if ok:JOB_STATUS.clear()
+                        if not ok:print('Queue item skipped: '+msg,flush=True)
+                        QUEUE.pop(0);save_queue()
+        except Exception as e:print('Queue error:',e,flush=True)
+        time.sleep(1)
+
+def start_job(preset,resume=None,settings=None):
+    global JOB,PROC
+    with LOCK:
+        if update_blocked() or (UP_SUPERVISED and UP.load_json(UP.DIR/'staged.json')):return False,'Verified PC update is waiting to install.'
+        if STORAGE_LOCK.locked():return False,'Storage transfer in progress.'
+        if JOB and JOB['state'] in ('starting','rendering','cancelling'):return False,'A render is already running.'
+        try:target=choose_target('renders')
+        except OSError as e:return False,str(e)
+        problem=storage_check(target)
+        if problem:return False,problem
+        scene=ROOT/'scenes'/'Shuttle-Two-Cinematic-Orbit.blend'
+        if not scene.is_file():return False,'The Shuttle Two scene is missing.'
+        if resume:
+            match=next((x for x in resumable_jobs() if x['id']==resume and x['preset']==preset),None)
+            if not match:return False,'That saved render is not available.'
+            jid=match['id'];folder=render_folder(jid);done=match['frame']
+            # A queued resume always lands on the chosen external drive, not the source drive.
+            if storage_cfg().get('selected') and folder.parent.resolve()!=target.resolve():return schedule_resume_transfer(folder,target)
+            problem=storage_check(folder)
+            if problem:return False,problem
+        else:
+            jid=time.strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3);folder=target/jid;folder.mkdir();done=0
+            (folder/'manifest.json').write_text(json.dumps({'version':VERSION,'preset':preset,**{k:v for k,v in (settings or {}).items() if k in ('angle','fmt','fps','cleanPlanet','alignment','backdrop','headwear','greenScreen','dialogue','emotion','gesture','speechRate','episode','sceneName','companionPose','orbitMood','orbitAction','duration','camera','loopMotion','episodeClip')}}),encoding='utf8')
+            (folder/'title.txt').write_text(((settings or {}).get('sceneName')+' · ' if (settings or {}).get('sceneName') else '')+((settings or {}).get('episode')+' · ' if (settings or {}).get('episode') else '')+(settings or {}).get('angle','Orbit')+' · '+('Green screen · ' if (settings or {}).get('greenScreen') is True else '')+('Shuttle only · ' if (settings or {}).get('backdrop')=='None' else ((settings or {}).get('backdrop')+' · ' if (settings or {}).get('backdrop') in BACKDROPS else ''))+jid,encoding='utf8')
+        config=json.loads((folder/'manifest.json').read_text())
+        if config.get('angle') in JASON_FACE_SHOTS or config.get('angle') in DUO_SHOTS:
+            scene=ROOT/'scenes'/('Commander-Jason-Facial.blend' if config.get('version')=='4.6.6' else 'Commander-Jason-Lips.blend')
+            if not scene.is_file():return False,'Commander Jason’s expression rig is missing; reinstall the relevant Commander Jason update.'
+        if config.get('angle') in ORBIT_SHOTS and config.get('angle') not in DUO_SHOTS:
+            scene=ROOT/'scenes'/('Orbit-Animated.blend' if config.get('version')=='4.6.4' and (ROOT/'scenes'/'Orbit-Animated.blend').is_file() else 'Orbit-Facial.blend')
+            if not scene.is_file():return False,'Orbit is missing; reinstall the Orbit update.'
+        if config.get('angle') in CHARACTERS and config.get('angle') not in BUS_CHARACTER:
+            scene=ROOT/'scenes'/({'4.5.0':'Commander-Jason-Legacy.blend','4.5.1':'Commander-Jason-4.5.1.blend','4.5.2':'Commander-Jason-4.5.2.blend','4.5.3':'Commander-Jason.blend','4.5.4':'Commander-Jason.blend','4.5.5':'Commander-Jason.blend'}.get(config.get('version'),'Commander-Jason-Rigged.blend'))
+            if not scene.is_file():return False,'Commander Jason is missing; reinstall Mission Control.'
+        if config.get('angle') in PERMANENT_SHOTS:
+            scene=ROOT/'scenes'/PERMANENT_SHOTS[config['angle']]
+            if not scene.is_file():return False,'The approved permanent character is not installed.'
+        if config.get('angle') in LOGOS:
+            scene=ROOT/'scenes'/LOGOS[config['angle']]
+            if not scene.is_file():return False,'Reinstall the missing 3D logo scene.'
+        total=frame_count(config,preset)
+        try:atomic_json(ROOT/'active.json',dict(id=secrets.token_hex(6),preset=preset,resume=jid,added=time.time()))
+        except OSError as e:
+            if getattr(e,'errno',None)!=28:raise
+            print('System disk full; render frames and manifest remain on '+str(folder),flush=True)
+        JOB={'folder':str(folder),'id':jid,'preset':preset,'state':'starting','frame':done,'initial_frame':done,'total':total,'progress':int(done*100/total),'message':'Starting Blender…','started':time.time()};PROC=None
+    def worker():
+        global PROC
+        try:
+            if jason_talking(config.get('angle')) and not (resume and config.get('duration') and (folder/'jason-dialogue.wav').is_file()):
+                from speech_prepare import prepare,prepare_conversation
+                with LOCK:JOB.update(message='Preparing Commander Jason’s offline dialogue…')
+                config['duration']=(prepare_conversation if config.get('angle')=='Orbit · Dialogue Director' else prepare)(folder,config.get('dialogue',''),config.get('speechRate',0))
+                if config.get('episodeClip') is True and config['duration']>6.0:raise RuntimeError('Dialogue exceeds six seconds; shorten the line or increase speech speed. No audio was truncated.')
+                atomic_json(folder/'manifest.json',config)
+                with LOCK:
+                    if JOB['state']=='cancelling':
+                        JOB.update(state='cancelled',message='Render stopped before Blender started.');return
+                    actual=frame_count(config,preset)
+                    JOB.update(total=actual,progress=int(done*100/max(1,actual)))
+            command=[blender_path(),'-b',str(scene),'--python-exit-code','1','--python',str(ROOT/'render_worker.py'),'--','--preset',preset,'--output',str(folder)]
+            for attempt in range(2):
+                accelerated=False
+                scratch=folder/'scratch';scratch.mkdir(exist_ok=True)
+                env={**os.environ,'TMP':str(scratch),'TEMP':str(scratch),'TMPDIR':str(scratch)}
+                proc=subprocess.Popen(command+(['--force-cpu'] if attempt else []),env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',bufsize=1,cwd=str(ROOT))
+                with LOCK:
+                    PROC=proc
+                    if JOB['state']=='cancelling':proc.terminate()
+                    else:JOB.update(state='rendering',message='Rendering Blender shot on '+str(folder.anchor or folder)+'…')
+                with (folder/'render.log').open('a',encoding='utf-8') as log:
+                    for line in proc.stdout:
+                        log.write(line);log.flush()
+                        line=line.strip()
+                        with LOCK:
+                            if JOB['state']!='rendering':continue
+                            if line=='SWJ_ACCELERATION_ENABLED':accelerated=True
+                            elif line.startswith('SWJ_DEVICE '):JOB['device']=line[11:]
+                            elif line.startswith('SWJ_FRAME_DONE '):
+                                _,n,total=line.split();n=int(n);total=int(total)
+                                JOB.update(frame=n,progress=min(99,int(100*n/total)),message=f'{n} of {total} frames saved')
+                            elif line.startswith('SWJ_FRAME_START '):
+                                _,n,total=line.split();JOB['message']=f'Rendering frame {n} of {total}'
+                            elif line=='SWJ_ENCODING':JOB.update(progress=99,message='All frames saved. Encoding MP4…')
+                code=proc.wait()
+                with LOCK:
+                    retry=(attempt==0 and code!=0 and accelerated and JOB['state']!='cancelling')
+                    if retry:JOB.update(state='starting',message='Accelerated render failed. Retrying safely on CPU; saved frames kept.')
+                if not retry:break
+                with (folder/'render.log').open('a',encoding='utf-8') as log:log.write('\nSWJ_WARNING Accelerated render failed. Retrying on CPU without persistent cache.\n')
+            (ROOT/"active.json").unlink(missing_ok=True);files=list(folder.glob('*.mp4'))
+            with LOCK:
+                if JOB['state']=='cancelling':JOB.update(state='cancelled',message='Render stopped. Finished frames saved — resume anytime.')
+                elif code==0 and files and files[0].stat().st_size>1024:
+                    (folder/'complete.json').write_text(json.dumps({'video':files[0].name,'preset':preset}),encoding='utf8')
+                    JOB.update(state='complete',frame=JOB['total'],progress=100,message='Finished! Your MP4 is ready.',url=f'/movies/{jid}/{files[0].name}')
+                else:JOB.update(state='failed',message=render_error(folder) or f'Blender exited with code {code}. Saved frames can be resumed. See render.log.')
+                PROC=None
+        except Exception as e:
+            with LOCK:
+                JOB.update(state='failed',message=f'Render could not start: {e}');PROC=None
+            try:(ROOT/'active.json').unlink(missing_ok=True);(folder/'render.log').write_text(f'ERROR: {e}',encoding='utf8')
+            except OSError:pass
+    threading.Thread(target=worker,daemon=True).start();return True,'Render queued.'
+
+class Hub(http.server.BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def log_message(self,fmt,*args):pass
+    def cors(self):
+        if self.headers.get('Origin')==WEB_ORIGIN and self.access()=='serve':
+            self.send_header('Access-Control-Allow-Origin',WEB_ORIGIN);self.send_header('Vary','Origin')
+            self.send_header('Access-Control-Allow-Headers','Authorization, Content-Type, Range')
+            self.send_header('Access-Control-Allow-Methods','GET, HEAD, POST, OPTIONS')
+            self.send_header('Access-Control-Expose-Headers','Content-Length, Content-Range')
+            if self.headers.get('Access-Control-Request-Private-Network')=='true':self.send_header('Access-Control-Allow-Private-Network','true')
+    def do_OPTIONS(self):
+        if not self.allowed() or not self.same_origin():return self.reply(403,{'error':'Invalid origin'})
+        return self.reply(204,b'')
+    def reply(self,status,body,ctype='application/json; charset=utf-8',headers=()):
+        if isinstance(body,dict) or isinstance(body,list):body=json.dumps(body).encode()
+        if isinstance(body,str):body=body.encode()
+        self.send_response(status);self.cors();self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(body)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY')
+        for k,v in headers:self.send_header(k,v)
+        self.end_headers()
+        if self.command!='HEAD':self.wfile.write(body)
+    def access(self):return access_kind(self.client_address[0],self.connection.getsockname()[0],self.headers.get('Host',''))
+    def allowed(self):return self.access() is not None
+    def authed(self):
+        try:
+            auth=self.headers.get('Authorization','')
+            if auth.startswith('Bearer ') and secrets.compare_digest(auth[7:],TOKEN):return True
+            if self.headers.get('Origin')==WEB_ORIGIN:return False
+            c=SimpleCookie(self.headers.get('Cookie',''));return 'swj_session' in c and secrets.compare_digest(c['swj_session'].value,TOKEN)
+        except Exception:return False
+    def same_origin(self):
+        o=self.headers.get('Origin');h=self.headers.get('Host','');kind=self.access();expected=('https://' if kind=='serve' else 'http://')+h
+        return (kind=='serve' and o==WEB_ORIGIN) or not o or o==expected or (kind=='serve' and o=='https://'+TAIL_DNS) or (kind=='lan' and self.client_address[0]=='127.0.0.1' and TAIL_DNS and o=='https://'+TAIL_DNS)
+    def authorized(self):
+        if not self.allowed():self.reply(403,{'error':'LAN requests only'});return False
+        if not self.authed():self.reply(401,{'error':'Pair with the PC first'});return False
+        return True
+    def do_HEAD(self):self.do_GET()
+    def do_GET(self):
+        if not self.allowed():return self.reply(403,{'error':'Private network only'})
+        u=urlsplit(self.path);path=u.path
+        if path in ('/','/index.html'):return self.reply(200,(ROOT/'static'/'index.html').read_bytes(),'text/html; charset=utf-8')
+        if path=='/legacy':return self.reply(200,(ROOT/'static'/'legacy.html').read_bytes(),'text/html; charset=utf-8')
+        if path=='/api/info':return self.reply(200,{'version':VERSION,'renderRevision':RENDER_REVISION,'name':socket.gethostname(),'integrated':True})
+        if path.startswith('/api/art/'):
+            if not self.authorized():return
+            key=path.split('/')[-1]
+            if key not in [a['id'] for a in artwork()]:return self.reply(404,{})
+            return self.reply(200,{'image':base64.b64encode((ART/key).read_bytes()).decode()})
+        if path=='/api/serenity-assets':
+            if not self.authorized():return
+            return self.reply(200,{'assets':serenity_catalog()})
+        if path.startswith('/serenity-assets/'):
+            if not self.authed() and not valid_ticket(path,parse_qs(u.query)):return self.reply(401,{'error':'Pair with the PC first'})
+            name=path.rsplit('/',1)[-1]
+            if name not in SERENITY_FILES:return self.reply(404,{'error':'Asset not found'})
+            file=ROOT/'static'/name
+            if not file.is_file():return self.reply(404,{'error':'Asset not installed'})
+            return self.reply(200,file.read_bytes(),'image/png')
+        if path=='/api/storage':
+            if not self.authorized():return
+            return self.reply(200,storage_info())
+        if path=='/api/status':
+            if not self.authorized():return
+            with LOCK:
+                movies=find_movies()
+                for m in movies:
+                    m['url']=ticket(m['url'])
+                    if m.get('thumb'):m['thumb']=ticket(m['thumb'])
+                    if m['id'].startswith('archive-'):
+                        rec=archive_catalog().get(m['id'])
+                        if rec:
+                            for name in ('frames.zip','alpha.mov'):
+                                if archive_safe(rec[0].parent/name):m['extra']=ticket('/archive/'+m['id']+'/'+name)
+                        continue
+                    for name in ('frames.zip','alpha.mov'):
+                        if (render_folder(m['id'])/name).is_file():m['extra']=ticket('/movies/'+m['id']+'/'+name)
+                job=snapshot();disk=storage_info()
+                if JOB_STATUS and not active():job['message']=JOB_STATUS['message']
+                if job.get('url'):job['url']=ticket(job['url'])
+                data={'v4':True,'stats':metrics(),'art':artwork(),'mov':bool(shutil.which('ffmpeg')),'job':job,'movies':movies,'resumable':resumable_jobs(),'queue':list(QUEUE),'version':VERSION,'name':socket.gethostname(),'freeGB':round(disk['free']/1073741824,1) if disk['free'] is not None else None,'poster':ticket('/shuttle-preview.png'),'commanderPoster':ticket('/commander-preview.png'),'backedAssets':backed_assets(),'backups':True,'updater':update_snapshot(),'episodePlan':ORBIT_INTRO_PLAN,'shotNames':[name for name in BY_NAME if name not in PERMANENT_SHOTS or (ROOT/'scenes'/PERMANENT_SHOTS[name]).is_file()],'archive':dict(ARCHIVE_STATE),'director':True,'storage':disk}
+            return self.reply(200,data)
+        if path in ('/shuttle-preview.png','/commander-preview.png'):
+            if not self.authed() and not valid_ticket(path,parse_qs(u.query)):return self.reply(401,{'error':'Pair with the PC first'})
+            return self.reply(200,(ROOT/'static'/path.lstrip('/')).read_bytes(),'image/png')
+        am=re.fullmatch(r'/archive/(archive-[0-9a-f]{16})/(video\.mp4|alpha\.mov|frames\.zip)',path)
+        if am:
+            if not self.authed() and not valid_ticket(path,parse_qs(u.query)):return self.reply(401,{'error':'Pair with PC first'})
+            rec=archive_catalog().get(am[1])
+            if not rec:return self.reply(404,{'error':'Archived video not found'})
+            file=rec[0] if am[2]=='video.mp4' else rec[0].parent/am[2]
+            if not archive_safe(file):return self.reply(404,{'error':'Archived export not found'})
+            return self.stream_movie(file)
+        th=re.fullmatch(r'/thumb/((?:[0-9]{8}-[0-9]{6}-[a-f0-9]{6}|archive-[0-9a-f]{16}))\.jpg',path)
+        if th:
+            if not self.authed() and not valid_ticket(path,parse_qs(u.query)):return self.reply(401,{'error':'Pair with PC first'})
+            image=thumbnail(th[1])
+            if not image:return self.reply(404,{'error':'Preview not available'})
+            return self.reply(200,image.read_bytes(),'image/jpeg')
+        m=re.fullmatch(r'/movies/([0-9]{8}-[0-9]{6}-[a-f0-9]{6})/(shuttle-two-[0-9-]+\.mp4|frames\.zip|alpha\.mov)',path)
+        if m:
+            if not self.authed() and not valid_ticket(path,parse_qs(u.query)):return self.reply(401,{'error':'Pair with the PC first'})
+            if not any(v['id']==m[1] and m[2] in (v['file'],'frames.zip','alpha.mov') and (render_folder(m[1])/m[2]).is_file() for v in find_movies()):return self.reply(404,{'error':'Video not complete or not found.'})
+            return self.stream_movie(render_folder(m[1])/m[2])
+        # Only static visual/media assets from the existing fixed public app origin.
+        # No custom target URLs, no API/credential forwarding, no arbitrary local files.
+        if self.serve_asset(path):return
+        self.reply(404,{'error':'Not found'})
+    def serve_asset(self,path):
+        rel=unquote(path).lstrip('/')
+        if len(rel)>300 or not re.fullmatch(r'[A-Za-z0-9_./ -]+',rel):return False
+        parts=rel.split('/')
+        if any(x in ('','.','..') for x in parts):return False
+        if Path(rel).suffix.lower() not in ('.png','.jpg','.jpeg','.webp','.gif','.svg','.mp3','.wav','.mp4','.webm','.ogg','.woff2'):return False
+        # HTML/JS and private data files are deliberately not proxied.
+        f=ASSET_CACHE.joinpath(*parts)
+        try:
+            if not f.is_file():
+                url=ASSET_BASE+quote(rel,safe='/')
+                with urlopen(Request(url,headers={'User-Agent':'SpaceWithJason/3.1'}),timeout=20) as res:
+                    if not res.geturl().startswith(ASSET_BASE):raise ValueError('Unexpected asset origin')
+                    ctype=res.headers.get_content_type()
+                    if not ctype.startswith(('image/','audio/','video/','font/')) and ctype!='application/octet-stream':raise ValueError('Not an asset')
+                    data=res.read(40*1024*1024+1)
+                    if len(data)>40*1024*1024:raise ValueError('Asset too large')
+                f.parent.mkdir(parents=True,exist_ok=True)
+                tmp=f.with_name(f.name+'.'+secrets.token_hex(4)+'.tmp');tmp.write_bytes(data);os.replace(tmp,f)
+            self.reply(200,f.read_bytes(),mimetypes.guess_type(str(f))[0] or 'application/octet-stream');return True
+        except (OSError,ValueError):
+            self.reply(404,{'error':'Asset unavailable'});return True
+    def stream_movie(self,p):
+        size=p.stat().st_size;start=0;end=size-1;status=200;r=self.headers.get('Range')
+        if r:
+            m=re.fullmatch(r'bytes=(\d*)-(\d*)',r)
+            if not m:return self.reply(416,b'','text/plain',(('Content-Range',f'bytes */{size}'),))
+            if not m[1] and m[2]:start=max(0,size-int(m[2]))
+            elif m[1]:start=int(m[1]);end=min(end,int(m[2])) if m[2] else end
+            if start>end or start>=size:return self.reply(416,b'','text/plain',(('Content-Range',f'bytes */{size}'),))
+            status=206
+        self.send_response(status);self.cors();self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Type',mimetypes.guess_type(p.name)[0] or 'application/octet-stream');self.send_header('Accept-Ranges','bytes');self.send_header('Content-Length',str(end-start+1));self.send_header('Cache-Control','private, no-cache')
+        if parse_qs(urlsplit(self.path).query).get('download')==['1']:self.send_header('Content-Disposition',"attachment; filename=\"render"+p.suffix+"\"; filename*=UTF-8''"+quote(p.name,safe=''))
+        if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
+        self.end_headers()
+        if self.command=='HEAD':return
+        try:
+            with p.open('rb') as f:
+                f.seek(start);left=end-start+1
+                while left:
+                    b=f.read(min(65536,left))
+                    if not b:break
+                    self.wfile.write(b);left-=len(b)
+        except (BrokenPipeError,ConnectionResetError):pass
+    def do_POST(self):
+        if not self.allowed() or not self.same_origin():return self.reply(403,{'error':'Invalid local origin'})
+        if urlsplit(self.path).path=='/api/update/upload':
+            if not self.authorized():return
+            return upload_update(self)
+        try:
+            size=int(self.headers.get('Content-Length','0'))
+            if size<0 or size>(40000000 if self.path=="/api/backup/asset" and self.authed() else 8100000 if self.path=="/api/art" and self.authed() else 128000 if self.path=='/api/queue/batch' and self.authed() else 4096):raise ValueError()
+            data=json.loads(self.rfile.read(size) or b'{}')
+            if not isinstance(data,dict):raise ValueError()
+        except Exception:return self.reply(400,{'error':'Invalid request'})
+        path=urlsplit(self.path).path
+        if path=='/api/pair':
+            ip=self.client_address[0];now=time.monotonic();recent=[t for t in ATTEMPTS.get(ip,[]) if now-t<600];ATTEMPTS[ip]=recent
+            if len(recent)>=MAX_TRIES:return self.reply(429,{'error':'Too many attempts. Wait 10 minutes or restart the hub.'})
+            recent.append(now)
+            if not secrets.compare_digest(str(data.get('code','')),PIN):return self.reply(403,{'error':'Incorrect pairing code'})
+            ATTEMPTS.pop(ip,None);secure='; Secure' if self.access()=='serve' or (TAIL_DNS and self.headers.get('Origin')=='https://'+TAIL_DNS) else '';return self.reply(200,{'ok':True,'token':TOKEN},headers=(('Set-Cookie',f'swj_session={TOKEN}; HttpOnly; SameSite=Strict; Max-Age=2592000; Path=/{secure}'),))
+        if not self.authorized():return
+        if path in ('/api/update/check','/api/update/apply','/api/update/auto'):
+            ok,msg=update_action(path.rsplit('/',1)[-1],data);return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/unfinished/delete':
+            if data.get('confirm') is not True:return self.reply(400,{'error':'Explicit confirmation required.'})
+            ok,msg=discard_unfinished(data.get('id'));return self.reply(200 if ok else 409,{'message':msg})
+        if path=='/api/backup/asset':
+            try:
+                raw=base64.b64decode(data['image'],validate=True)
+                ext='.png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else '.jpeg' if raw.startswith(b'\xff\xd8\xff') else None
+                if not ext or len(raw)>28000000:raise ValueError('PNG or JPEG under 28 MB required.')
+                key=hashlib.sha256(raw).hexdigest()
+                with LOCK:
+                    f=BACKUP/(key+ext)
+                    if not f.exists():
+                        tmp=f.with_suffix('.tmp');tmp.write_bytes(raw);os.replace(tmp,f)
+                    atomic_json(BACKUP/(key+'.json'),{'name':str(data.get('name','Artwork'))[:130],'category':str(data.get('category','My Assets'))[:80]})
+                return self.reply(200,{'ok':True,'id':key})
+            except (OSError,ValueError,KeyError) as e:return self.reply(400,{'error':'Asset backup failed: '+str(e)[:120]})
+        if path=='/api/art':
+            try:
+                raw=base64.b64decode(data['image'],validate=True)
+                ext='.png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else '.jpeg' if raw.startswith(b'\xff\xd8\xff') else None
+                if not ext:raise ValueError()
+                f=ART/(secrets.token_hex(8)+ext);f.write_bytes(raw);f.with_suffix('.txt').write_text(str(data.get('name','Artwork'))[:90],encoding='utf8')
+                return self.reply(200,{'ok':True})
+            except Exception:return self.reply(400,{'error':'Use PNG or JPEG'})
+        if path in ('/api/delete','/api/rename'):
+            if STORAGE_LOCK.locked():return self.reply(409,{'error':'Render transfer in progress.'})
+            with LOCK:
+                jid=data.get('id')
+                if jid not in [v['id'] for v in active_movies()]:return self.reply(404,{'error':'Unknown video'})
+                if path=='/api/delete':
+                    src=render_folder(jid);trash=src.parent.parent/'trash';trash.mkdir(exist_ok=True);src.rename(trash/jid)
+                else:(render_folder(jid)/'title.txt').write_text(str(data.get('title',''))[:90],encoding='utf8')
+                return self.reply(200,{'ok':True})
+        if path=='/api/storage/select':
+            ok,msg=select_storage(data.get('id'));return self.reply(200 if ok else 409,{'message':msg})
+        if path=='/api/storage/move':
+            if data.get('confirm') is not True:return self.reply(400,{'error':'Confirm the verified move first.'})
+            ok,msg=move_existing();return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/storage/backup':
+            APP_BACKUP_EVENT.set();return self.reply(202,{'message':'App backup requested.'})
+        if path=='/api/archive/one':
+            ok,msg=archive_one(data.get('id'));return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/queue/batch':
+            ok,msg=queue_batch(data.get('items'));return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/queue':
+            ok,msg=queue_job(data.get('preset'),data.get('resume'),data);return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/queue/remove':
+            with LOCK:
+                QUEUE[:]=[x for x in QUEUE if x['id']!=data.get('id')];save_queue()
+            return self.reply(200,{'ok':True})
+        if path=='/api/render':
+            preset=data.get('preset')
+            if preset not in PRESETS:return self.reply(400,{'error':'Unknown quality setting'})
+            ok,msg=start_job(preset,data.get('resume'));return self.reply(202 if ok else 409,{'message':msg})
+        if path=='/api/cancel':
+            with LOCK:
+                if JOB and JOB['state'] in ('starting','rendering'):
+                    JOB.update(state='cancelling',message='Stopping Blender…')
+                    if PROC:PROC.terminate()
+            return self.reply(200,{'ok':True})
+        self.reply(404,{'error':'Not found'})
+
+if __name__=='__main__':
+    LOCAL_IPS=addresses();TAIL_IP,TAIL_DNS=tailscale_identity();TOKEN=persistent_auth();QUEUE=load_queue()
+    try:
+        last=json.loads((ROOT/'active.json').read_text())
+        if any(x['id']==last['resume'] for x in resumable_jobs()) and not any(x.get('resume')==last['resume'] for x in QUEUE):QUEUE.insert(0,last);save_queue()
+    except Exception:pass
+    print('\n'+'='*60+'\nSPACE WITH JASON | MISSION CONTROL WORKSTATION v' + VERSION + ' / ' + RENDER_REVISION + '\n'+'='*60,flush=True)
+    print('Open on this PC: http://127.0.0.1:'+str(PORT),flush=True)
+    for ip in LOCAL_IPS:
+        if ip!='127.0.0.1':print(f'Open on iPad (same Wi-Fi): http://{ip}:{PORT}',flush=True)
+    if TAIL_IP:print(f'Open on iPad (Tailscale, anywhere): http://{TAIL_IP}:{PORT}',flush=True)
+    else:print('Tailscale was not detected as connected; start Tailscale and restart this hub.',flush=True)
+    if TAIL_DNS:print(f'Optional private HTTPS via Tailscale Serve: https://{TAIL_DNS}',flush=True)
+    print('Pairing code: '+PIN+'\nLeave this window open. Ctrl+C stops the hub.\nLAN and your Tailscale network only. Never port-forward or use Tailscale Funnel.',flush=True)
+    class Server(http.server.ThreadingHTTPServer):daemon_threads=True;allow_reuse_address=True
+    try:
+        with Server(('0.0.0.0',PORT),Hub) as server:
+            if os.name=="nt":
+                import ctypes
+                ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001))
+            if UP_SUPERVISED:
+                UP.put_json(UP.DIR/'health.json',{'nonce':os.environ.get('SWJ_HEALTH_NONCE'),'version':VERSION})
+                threading.Thread(target=update_loop,args=(server,),daemon=True).start()
+            threading.Thread(target=queue_loop,daemon=True).start();threading.Thread(target=app_backup_loop,daemon=True).start();server.serve_forever()
+    except KeyboardInterrupt:pass
+    finally:
+        with LOCK:
+            if PROC and PROC.poll() is None:PROC.terminate()
