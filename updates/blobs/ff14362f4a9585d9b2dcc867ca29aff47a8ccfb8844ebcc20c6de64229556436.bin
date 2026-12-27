@@ -1,0 +1,281 @@
+"""Orbit character shots. Original Meshy actions sampled at their authored speed."""
+import math,bpy,json
+from pathlib import Path
+from mathutils import Vector,Quaternion
+from shots import ORBIT_SHOTS
+from math import sin,cos,pi,tau
+def smooth(u):
+    u=max(0,min(1,u));return u*u*(3-2*u)
+
+def setup(s,angle,fps,fmt,legacy_motion=False,loop_motion=False,duration_override=None):
+    key,duration=ORBIT_SHOTS[angle]
+    if duration_override is not None:duration=float(duration_override)
+    voice=key[6:] if key.startswith('voice_') else None
+    motion={'greeting':'wave','snack':'snack','sleepy':'rest','happy':'idle','curious':'portrait','startled':'portrait'}.get(voice,key)
+    key=motion
+    if voice:
+        data=json.loads((Path(__file__).resolve().parent/'audio'/'Orbit'/'envelopes.json').read_text());env=data['cues'][voice];rate=data['rate']
+        def strength(t):
+            f=max(0,min(len(env)-1,t*rate));i=int(f);return env[i]+(env[min(i+1,len(env)-1)]-env[i])*(f-i)
+    else:
+        def strength(t):return 0.
+    rig=bpy.data.objects['Orbit | Pose rig and antenna controls']
+    rig.animation_data_clear()
+    # SWJ_ORBIT_TURNTABLE_HOTFIX_1
+    if key=='turn':
+        # On older face rigs, turn every facial insert with the actual body.
+        for obj in list(s.objects):
+            if obj.name.startswith(('Orbit | Animated mouth','Orbit | Tongue','Orbit | R Upper eyelid','Orbit | R Lower eyelid','Orbit | L Upper eyelid','Orbit | L Lower eyelid')) and obj.parent!=rig:
+                world=obj.matrix_world.copy();obj.parent=rig;obj.matrix_world=world
+    if not legacy_motion:
+        rig.rotation_mode='XYZ'
+        for obj in list(s.objects):
+            if obj.name.startswith(('Orbit | Animated mouth','Orbit | Tongue','Orbit | R Upper eyelid','Orbit | R Lower eyelid','Orbit | L Upper eyelid','Orbit | L Lower eyelid')) and obj.parent!=rig:
+                world=obj.matrix_world.copy();obj.parent=rig;obj.matrix_world=world
+    facial="Mouth_Open" in rig
+    bones=rig.pose.bones
+    camera=s.camera
+    camera.data.type='ORTHO'
+    s.render.film_transparent=fmt in ('mov','png')
+    def bone(name):return bones.get(name) or bones.get('mixamorig:'+name)
+    def rotate(name,axis,degrees):
+        p=bone(name)
+        if p:
+            a=p.bone.matrix_local.to_3x3().inverted()@Vector(axis)
+            p.rotation_mode='QUATERNION';p.rotation_quaternion=p.rotation_quaternion@Quaternion(a.normalized(),math.radians(degrees))
+    def aim(name,target):
+        bpy.context.view_layer.update()
+        p=bone(name)
+        current=(p.tail-p.head).normalized()
+        desired=(Vector(target)-p.head).normalized()
+        d=current.rotation_difference(desired)
+        q=p.matrix.to_quaternion()
+        p.rotation_quaternion=p.rotation_quaternion@(q.inverted()@d@q)
+        bpy.context.view_layer.update()
+    def aim_direction(name,direction,weight=1.):
+        bpy.context.view_layer.update()
+        p=bone(name)
+        current=(p.tail-p.head).normalized()
+        desired=current.lerp(Vector(direction).normalized(),weight).normalized()
+        aim(name,p.head+desired)
+    def relaxed():
+        for p in bones:
+            p.rotation_mode='QUATERNION';p.matrix_basis.identity()
+        rotate('LeftArm',(0,1,0),47);rotate('RightArm',(0,-1,0),47)
+    actions={'dance':'Meshy New 2','cute':'Meshy New 1','walk':'Orbit Walking','run':'Orbit Running'}
+    action=bpy.data.actions.get(actions.get(key,''));channels=[]
+    if action:
+        for fc in action.fcurves:
+            path=fc.data_path
+            try:
+                b=rig.path_resolve(path.rsplit('.',1)[0]);attr=path.rsplit('.',1)[1]
+                channels.append((b,attr,fc.array_index,fc))
+            except (ValueError,AttributeError):pass
+        lo,hi=action.frame_range
+    def material(name,color,rough=.5):
+        m=bpy.data.materials.new(name);m.diffuse_color=(*color,1);m.use_nodes=True
+        p=m.node_tree.nodes.get('Principled BSDF');p.inputs['Base Color'].default_value=(*color,1);p.inputs['Roughness'].default_value=rough
+        return m
+    snack=None
+    if key=='snack':
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=.024)
+        snack=bpy.context.object;snack.name='Orbit snack';snack.scale=(1,.65,.88)
+        snack.data.materials.append(material('Golden snack',(.67,.25,.045)))
+        chip=material('Chocolate snack chips',(.12,.027,.009))
+        for x,z in [(-.011,.008),(.012,.005),(.002,-.011),(-.009,-.006),(.004,.015)]:
+            bpy.ops.mesh.primitive_uv_sphere_add(segments=12,ring_count=8,radius=.0036)
+            dot=bpy.context.object;dot.parent=snack;dot.location=(x,-.023,z);dot.data.materials.append(chip)
+    rock=None
+    if key=='rescue':
+        from mathutils.noise import noise_vector
+        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=5,radius=1,location=(0,.04,-.19))
+        rock=bpy.context.object;rock.name='Stranded asteroid';rock.scale=(.43,.31,.19)
+        for v in rock.data.vertices:
+            vec=v.co.copy();v.co*=1+0.22*noise_vector(vec*6)[0]+.095*noise_vector(vec*17)[1]
+        # Keep Orbit standing at the upper surface.
+        m=material('Asteroid mineral',(.10,.075,.065),.92);nt=m.node_tree;p=nt.nodes.get('Principled BSDF')
+        n=nt.nodes.new('ShaderNodeTexNoise');n.inputs['Scale'].default_value=18;n.inputs['Detail'].default_value=5
+        ramp=nt.nodes.new('ShaderNodeValToRGB');ramp.color_ramp.elements[0].position=.17;ramp.color_ramp.elements[0].color=(.025,.018,.015,1);ramp.color_ramp.elements[1].position=.83;ramp.color_ramp.elements[1].color=(.22,.16,.12,1)
+        bump=nt.nodes.new('ShaderNodeBump');bump.inputs['Strength'].default_value=.65;bump.inputs['Distance'].default_value=.016
+        nt.links.new(n.outputs['Fac'],ramp.inputs['Fac']);nt.links.new(ramp.outputs['Color'],p.inputs['Base Color']);nt.links.new(n.outputs['Fac'],bump.inputs['Height']);nt.links.new(bump.outputs['Normal'],p.inputs['Normal']);rock.data.materials.append(m)
+    mc_reaction=key in ('mc_glare','mc_snarl')
+    mc_face=None
+    if mc_reaction:
+        from orbit_extra import mission_control_face
+        mc_face=mission_control_face(s,rig)
+    sleeping=key in ('sleep_blankets','sleep_plain')
+    blankets=[]
+    if key=='sleep_blankets':
+        from orbit_extra import blanket_pile
+        blankets=blanket_pile(s)
+    def cycle(frame):
+        t=(frame-1)/fps;u=min(1,t/duration);phase=tau*t/(duration if loop_motion else 2.6)
+        relaxed()
+        rig.location=(0,0,0);rig.rotation_euler=(0,0,0);rig.scale=(1,1,1)
+        glow=2.5 if key in ('dance','cute','portrait','rest') else 4. if key=='snack' else 1.;scale=1.02;focus=Vector((0,0,.235));camera.location=(.12,-1.5,.31)
+        if action:
+            f=lo+((t*24)%(hi-lo) if key in ('walk','run') else min(hi-lo,t*24))
+            for b,attr,idx,fc in channels:getattr(b,attr)[idx]=fc.evaluate(f)
+            for b in bones:
+                if b.rotation_quaternion.magnitude>0:b.rotation_quaternion.normalize()
+            if key=='dance':
+                # Meshy dance is authored for a humanoid head; Orbit's broad
+                # cheeks intersect both hands. Preserve the lower-body, spine
+                # and head motion while retargeting the raised-arm choreography.
+                for side,sign in (('Right',-1),('Left',1)):
+                    bpy.context.view_layer.update()
+                    # Retain the original clip's up/down gesture rhythm, but
+                    # map it into a lower, collision-free arm envelope.
+                    authored=bone(side+'ForeArm')
+                    beat=(authored.tail-authored.head).normalized().z
+                    wrist=math.radians(-32+12*beat)
+                    aim_direction(side+'Arm',(sign*.57,-.29,-.83))
+                    aim_direction(side+'ForeArm',(sign*.80,-.30,-.56+.16*beat))
+                    aim_direction(side+'Hand',(sign*cos(wrist),-.30,sin(wrist)))
+            if key in ('walk','run'):
+                glow=0.
+                if legacy_motion:
+                    rig.rotation_euler.z=pi/2;rig.location.x=-.50+1.0*u;scale=1.7;camera.location=(0,-1.5,.31)
+                else:
+                    # Original cycle travels along -Y; rotate the actual active root
+                    # and translate along its forward vector. Speed follows stance strides.
+                    distance=1.03 if key=='walk' else 3.0
+                    direction=Vector((.92,-.392,0)).normalized()
+                    rig.rotation_euler.z=math.atan2(direction.x,-direction.y)
+                    rig.location=direction*((u-.5)*distance)
+                    follow=rig.location*(.07 if key=='walk' else .68)
+                    focus+=follow;camera.location=Vector((0,-1.5,.31))+follow
+                    scale=1.65 if key=='walk' else 1.78
+        else:
+            rotate('Spine',(0,1,0),2*sin(phase));rotate('Head',(0,1,0),5*sin(phase if loop_motion else phase*.6))
+            rotate('Ear.L',(0,1,0),5*sin(phase+1));rotate('Ear.R',(0,1,0),-5*sin(phase))
+            rotate('Antenna.L',(1,0,0),3*sin(phase+1));rotate('Antenna.R',(1,0,0),3*sin(phase+.4))
+            if key=='wave':
+                v=smooth(t/.7)*smooth((duration-t)/.8)
+                # SWJ_ORBIT_SAFE_WAVE_1: the oversized head and ear occupy the
+                # old hand path. Keep the elbow near shoulder height, extend
+                # the wrist outward and forward, then wave from the wrist.
+                # Ramp from/to the relaxed pose rather than aiming at the face.
+                swing=math.radians(20+20*sin(tau*t*1.5))
+                aim_direction('RightArm',(-.83,-.50,-.24),v)
+                aim_direction('RightForeArm',(-.79,-.55,.27),v)
+                aim_direction('RightHand',(-cos(swing),-.35,sin(swing)),v)
+            elif key=='snack':
+                aim('RightArm',(-.052,-.040,.21))
+                aim('RightForeArm',(-.021,-.095,.245+.008*sin(tau*t*.8)))
+                rotate('Head',(1,0,0),9+4*sin(tau*t*2.4))
+            elif sleeping:
+                # A loose side-lying curled pose, not a tipped-over standing loop.
+                rotate('Head',(0,1,0),-6);rotate('LeftUpLeg',(1,0,0),-26)
+                rotate('LeftLeg',(1,0,0),38);rotate('RightUpLeg',(1,0,0),-37);rotate('RightLeg',(1,0,0),43)
+                aim('LeftArm',(.067,-.038,.19));aim('LeftForeArm',(.025,-.073,.244))
+                aim('RightArm',(-.071,-.046,.178));aim('RightForeArm',(-.030,-.074,.161))
+                rig.rotation_euler=(Quaternion((0,0,1),pi/2)@Quaternion((1,0,0),-pi/2+.10)).to_euler('XYZ')
+                rig.location=(.11,-.012,0);focus=Vector((-.035,0,.15 if blankets else .065));camera.location=(.13,-1.25,.65);scale=.91 if blankets else .82
+                glow=2.1
+                bpy.context.view_layer.update()
+                ob=bpy.data.objects['Orbit | Textured character'].evaluated_get(bpy.context.evaluated_depsgraph_get())
+                # The side profile rests on the pile, with only a tiny breathing rise.
+                floor=.112 if blankets else .006
+                # Transform evaluated vertices, not the inflated rotated bounding box.
+                mw=ob.matrix_world; zrow=mw[2]
+                minz=min(zrow[0]*v.co.x+zrow[1]*v.co.y+zrow[2]*v.co.z+zrow[3] for v in ob.data.vertices)
+                rig.location.z+=floor-minz+.0018*(.5+.5*sin(phase if loop_motion else tau*t/3.4))
+                bpy.context.view_layer.update()
+                # Frame the actual sleeping silhouette at the center of the shot.
+                ob=bpy.data.objects['Orbit | Textured character'].evaluated_get(bpy.context.evaluated_depsgraph_get())
+                verts=[ob.matrix_world@Vector(c) for c in ob.bound_box]
+                focus=Vector((-.025,0,(.16 if blankets else .075)))
+                camera.location=focus+Vector((.09,-.62,1.25))
+                scale=1.12 if blankets else .92
+            elif key=='rest':
+                rotate('Head',(1,0,0),14+2*sin(phase));rotate('Head',(0,1,0),16)
+            elif key=='floatidle':
+                glow=0.;rig.location=(.025*sin(tau*u),0,.045*sin(tau*u));rig.rotation_euler=(.10*sin(tau*u),.12*sin(tau*u),.15*sin(tau*u));scale=1.12
+            elif key in ('floatlr','floatrl','approach','away'):
+                glow=0.;rig.location.z=.06*sin(tau*u)
+                rig.rotation_euler=(.12*sin(tau*u),.12*cos(tau*u),.28*sin(tau*u))
+                if key in ('floatlr','floatrl'):
+                    rig.location.x=(-.51+1.02*u)*(1 if key=='floatlr' else -1);scale=1.65
+                else:
+                    scale=1.65-.73*smooth(u) if key=='approach' else .92+.73*smooth(u)
+            elif key=='turn':
+                # A fixed inspection pose and explicit active quaternion.
+                # Every frame is a unique step of one complete seamless turn.
+                relaxed()
+                rig.rotation_mode='QUATERNION'
+                rig.rotation_quaternion=Quaternion((0,0,1),tau*((frame-1) % max(1,round(duration*fps)))/max(1,round(duration*fps)))
+                glow=0.;camera.location=(0,-1.5,.31)
+            elif key=='portrait':
+                scale=.69;focus.z=.327;camera.location=(.1,-1.5,.35)
+            elif key=='rescue':
+                glow=2.5*smooth((u-.55)/.25);scale=1.65-.48*smooth(u);focus.z=.12+.05*smooth(u)
+                camera.location=(.45*(1-u),-1.5,.44);rotate('Head',(1,0,0),16*(1-smooth(u)));rotate('Head',(0,1,0),9*(1-smooth(u)))
+        # All facial animation uses the original head rig's independent morph controls.
+        # Vocal aperture follows the 100Hz measured envelope of the original cue, not speech phonemes.
+        if facial:
+            for prop in ('Mouth_Open','Mouth_Round','Mouth_Smile','Mouth_Pout','Cheek_Puff','Blink_L','Blink_R'):rig[prop]=0.
+            def blink_at(center,width=.17):
+                return max(0.,1.-abs(t-center)/width)**.65
+            b=max(blink_at(1.9),blink_at(4.5))
+            if key in ('dance','cute','idle','wave','portrait'):
+                rig['Mouth_Smile']=.25+.23*(.5+.5*sin(phase))
+            if key=='snack':
+                rig['Mouth_Open']=.20+.38*(.5+.5*sin(tau*t*2.2));rig['Cheek_Puff']=.45*(.5+.5*cos(tau*t*2.2));b=max(b,.36)
+            elif sleeping:
+                rig['Mouth_Smile']=.12; b=1.;rig['Mouth_Open']=.038*(.5+.5*sin(phase if loop_motion else tau*t/3.4))
+            elif key=='rest':
+                rig['Mouth_Smile']=.15; b=max(b,.85 if loop_motion else .85*smooth(t/1.1))
+            elif key=='rescue':
+                rig['Mouth_Pout']=.38*(1-smooth((u-.55)/.25));rig['Mouth_Smile']=.40*smooth((u-.55)/.25)
+            if voice:
+                e=strength(t);b=max(blink_at(.17),blink_at(2.55))
+                for prop in ('Mouth_Open','Mouth_Round','Mouth_Smile','Mouth_Pout','Cheek_Puff'):rig[prop]=0.
+                if voice=='greeting':
+                    rig['Mouth_Open']=.86*e;rig['Mouth_Smile']=.20*(1-e);glow=2.5
+                elif voice=='happy':
+                    rig['Mouth_Open']=.96*e;rig['Mouth_Smile']=.45*(1-e);glow=2.5
+                    rig.location.z=.018*e;rotate('Ear.L',(0,1,0),9*e);rotate('Ear.R',(0,1,0),-9*e)
+                elif voice=='curious':
+                    rig['Mouth_Round']=.85*e;rotate('Head',(0,1,0),13+7*e);glow=0.
+                elif voice=='snack':
+                    rig['Mouth_Open']=.82*e;rig['Cheek_Puff']=.23+.47*(1-e)*(.5+.5*sin(tau*t*2));glow=4.
+                elif voice=='startled':
+                    rig['Mouth_Round']=e;rig['Mouth_Pout']=.32*(1-e);glow=0.
+                    rotate('Head',(1,0,0),-12*e);rotate('Ear.L',(0,1,0),-15*e);rotate('Ear.R',(0,1,0),15*e)
+                else:
+                    rig['Mouth_Open']=.45*e;rig['Mouth_Smile']=.17*(1-e);b=max(b,smooth((t-.3)/1.1));glow=2.5
+            rig['Blink_L']=min(1.,b);rig['Blink_R']=min(1.,b)
+        if mc_reaction:
+            # Secret look toward Mission Control, then snap to innocent when
+            # Jason looks back. Leave generous handles for episode editing.
+            glare=smooth((t-.65)/.45)*smooth((4.35-t)/.20)
+            snarl=(smooth((t-1.25)/.36)*smooth((4.18-t)/.24)) if key=='mc_snarl' else 0.
+            # A subtle breath/upper lip tension, never a looping random pose.
+            snarl*=.97+.03*sin(tau*t*1.4)
+            rotate('Head',(0,0,1),-9*glare)
+            rotate('Head',(1,0,0),8*glare)
+            rotate('Head',(0,1,0),-4.5*glare)
+            rotate('Ear.L',(0,1,0),-18*glare)
+            rotate('Ear.R',(0,1,0),18*glare)
+            rotate('Antenna.L',(1,0,0),-12*glare)
+            rotate('Antenna.R',(1,0,0),-12*glare)
+            if facial:
+                rig['Mouth_Smile']=.35*(1-glare)
+                rig['Mouth_Pout']=.68*glare*(1-snarl)
+                rig['Blink_L']=rig['Blink_R']=min(1.,b)*(1-glare)
+            mc_face(glare,snarl)
+            glow=2.5*(1-glare)
+            scale=.66 if key=='mc_snarl' else .86
+            focus=Vector((0,0,.320 if key=='mc_snarl' else .293))
+            camera.location=(.015,-1.5,.318)
+        # Lights respond to context rather than staying on in every shot.
+        rig['Glow_L']=glow;rig['Glow_R']=glow
+        rig.update_tag()
+        camera.data.ortho_scale=scale
+        camera.rotation_euler=(focus-camera.location).to_track_quat('-Z','Y').to_euler()
+        bpy.context.view_layer.update()
+        if snack:
+            hand=bone('RightHand');snack.location=rig.matrix_world@hand.head+Vector((.0,-.015,.010));snack.rotation_euler=(.2,.1,.3*sin(phase))
+        bpy.context.view_layer.update()
+    cycle(1);return cycle
