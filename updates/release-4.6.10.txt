@@ -1,0 +1,3 @@
+Mission Control 4.6.10
+Signed release sequence 3
+Mandatory idle-safe updates; reconnect using saved device pairing.
