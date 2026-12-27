@@ -1,0 +1,3 @@
+Mission Control 4.6.11
+Signed release sequence 4
+External drive storage, verified migration, automatic app backup.
