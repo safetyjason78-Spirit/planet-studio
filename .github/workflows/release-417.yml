@@ -1,0 +1,44 @@
+name: release-417-catalog
+on:
+  push:
+    paths:
+      - '.github/workflows/release-417.yml'
+permissions:
+  contents: write
+jobs:
+  patch-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Add planet and shuttle catalog entries
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('index.html')
+          s=p.read_text()
+          replacements=[
+            ('<option value="">All categories</option><option value="__planetflybys">All planetary flybys</option>',
+             '<option value="">All categories</option><option value="Characters">Characters</option><option value="Planets">Planets &amp; Sun</option><option value="Shuttle">Shuttle</option>'),
+            ("const available=new Set(Array.isArray(state?.shotNames)?state.shotNames:[]);for(const [name,group,move,use,img] of shots){if(!available.has(name))continue;",
+             "const available=new Set(Array.isArray(state?.shotNames)?state.shotNames:[]),catalog=shots.slice(),categoryByName=new Map();for(const [cat,names] of Object.entries(state?.shotCategories||{}))for(const name of names){categoryByName.set(name,cat);if(!catalog.some(row=>row[0]===name)){const body=name.split(' · ')[0],preview=shots.find(row=>row[0]===body)?.[4]||'';catalog.push([name,cat,cat==='Planets'?'Planetary camera shot':'Shuttle camera shot',cat==='Planets'?'Sun or planet cinematic':'Shuttle-only shot',preview])}}for(const [name,rawGroup,move,use,img] of catalog){const group=categoryByName.get(name)||rawGroup;if(!available.has(name))continue;"),
+            ("category==='__planetflybys'?!group.endsWith(' flybys'):category&&group!==category",
+             "category==='__planetflybys'?!(group==='Planets'||group.endsWith(' flybys')):category==='Characters'?(group==='Planets'||group==='Shuttle'):category&&group!==category"),
+            ("planetShots.textContent='Sun & planet flybys · 135'",
+             "planetShots.textContent='Planets & Sun · open catalog'")
+          ]
+          for old,new in replacements:
+            assert old in s, 'Expected source fragment missing: '+old[:80]
+            s=s.replace(old,new,1)
+          s=s.replace('4.8.16','4.8.17')
+          p.write_text(s)
+          Path('version.json').write_text('{"version":"4.8.17"}')
+          PY
+      - name: Commit release
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add index.html version.json
+          git commit -m "Expose planet and shuttle shot catalog"
+          git push
