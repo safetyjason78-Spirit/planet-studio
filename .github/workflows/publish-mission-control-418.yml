@@ -1,0 +1,57 @@
+name: Publish Mission Control 4.8.18 patch
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-mission-control-418.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+jobs:
+  update-and-publish:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Prepare 4.8.18 auto-refresh patch
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("index.html")
+          s=p.read_text(encoding="utf-8")
+          if "appVersion='4.8.17'" in s:
+              s=s.replace("4.8.17","4.8.18")
+          if "appVersion='4.8.18',appBuild='catalog-loops-417b'" in s:
+              s=s.replace("appBuild='catalog-loops-417b'","appBuild='catalog-loops-418a'")
+          if "appVersion='4.8.18',appBuild='catalog-loops-418a'" not in s:
+              raise SystemExit("Mission Control app version marker was not found")
+          p.write_text(s,encoding="utf-8")
+          Path("version.json").write_text('{"version":"4.8.18","build":"catalog-loops-418a"}\n',encoding="utf-8")
+          PY
+      - name: Commit the patch release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish Mission Control 4.8.18 refresh patch"
+            git push origin HEAD:main
+          fi
+      - uses: actions/configure-pages@v5
+      - name: Stage Pages site
+        run: |
+          mkdir -p "${RUNNER_TEMP}/mission-control-site"
+          rsync -a --exclude='.git' --exclude='.github' ./ "${RUNNER_TEMP}/mission-control-site/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/mission-control-site
+      - id: deployment
+        uses: actions/deploy-pages@v4
