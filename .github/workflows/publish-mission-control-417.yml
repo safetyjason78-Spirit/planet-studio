@@ -1,0 +1,77 @@
+name: Publish Mission Control 4.8.17 update
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-mission-control-417.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+jobs:
+  update-and-publish:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update render controls and background catalog
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("index.html")
+          s = p.read_text(encoding="utf-8")
+          def replace(old, new, label):
+              global s
+              if old in s:
+                  s = s.replace(old, new)
+              elif new not in s:
+                  raise SystemExit("Could not apply update: " + label)
+          replace("const appVersion='4.8.17',brand=", "const appVersion='4.8.17',appBuild='catalog-loops-417b',brand=", "build marker")
+          replace("u.searchParams.set('v',appVersion);u.searchParams.set('refresh',Date.now());", "u.searchParams.set('v',appVersion);u.searchParams.set('build',appBuild);u.searchParams.set('refresh',Date.now());", "manual refresh URL")
+          replace("if(latest.version&&latest.version!==appVersion)", "if((latest.version&&latest.version!==appVersion)||(latest.build&&latest.build!==appBuild))", "build refresh check")
+          replace("const key='swj-auto-refresh-'+latest.version", "const key='swj-auto-refresh-'+(latest.build||latest.version)", "refresh guard")
+          replace("target.searchParams.set('v',latest.version);target.searchParams.set('refresh',Date.now())", "target.searchParams.set('v',latest.version);if(latest.build)target.searchParams.set('build',latest.build);target.searchParams.set('refresh',Date.now())", "automatic refresh URL")
+          replace("loopsButton.textContent='Looping backgrounds · 12'", "loopsButton.textContent='Looping backgrounds'", "loop button label")
+          replace("cat==='Planets'?'Planetary camera shot':'Shuttle camera shot'", "cat==='Planets'?'Planetary camera shot':cat==='Looping Backgrounds'?'Looping space background':'Shuttle camera shot'", "loop description")
+          replace("cat==='Planets'?'Sun or planet cinematic':'Shuttle-only shot'", "cat==='Planets'?'Sun or planet cinematic':cat==='Looping Backgrounds'?'Reusable space loop':'Shuttle-only shot'", "loop usage")
+          lines = s.splitlines()
+          old = next((line for line in lines if "const save=action('Save name and organization'" in line), None)
+          if old:
+              indent = old[:len(old)-len(old.lstrip())]
+              new = indent + "const rename=action('Rename render',async()=>{try{if(!name.value.trim())throw Error('Enter a render name.');await api('/api/rename',{id:m.id,title:name.value.trim()});await refresh(true);draw()}catch(e){feedback.textContent=e.message}});\n"
+              new += indent + "const saveOrg=action('Save organization',async()=>{try{if(!name.value.trim()||!organization.value.trim())throw Error('Enter a render name and organization.');await api('/api/rename',{id:m.id,title:name.value.trim(),organization:organization.value.trim()});await refresh(true);draw()}catch(e){feedback.textContent=e.message}});"
+              s = s.replace(old, new)
+          elif "const rename=action('Rename render'" not in s:
+              raise SystemExit("Could not apply update: render rename action")
+          old_controls = "const controls=line(field('Render name',name),field('Organization',organization),save);"
+          new_controls = "const controls=line(field('Render name',name),rename,field('Organization',organization),saveOrg);"
+          replace(old_controls, new_controls, "render controls")
+          p.write_text(s, encoding="utf-8")
+          Path("version.json").write_text('{"version":"4.8.17","build":"catalog-loops-417b"}\n', encoding="utf-8")
+          PY
+      - name: Commit the published source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Clarify render renaming and refresh loop catalog"
+            git push origin HEAD:main
+          fi
+      - uses: actions/configure-pages@v5
+      - name: Stage Pages site
+        run: |
+          mkdir -p "${RUNNER_TEMP}/mission-control-site"
+          rsync -a --exclude='.git' --exclude='.github' ./ "${RUNNER_TEMP}/mission-control-site/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/mission-control-site
+      - id: deployment
+        uses: actions/deploy-pages@v4
