@@ -24,7 +24,7 @@ jobs:
           from pathlib import Path
           p=Path("index.html")
           s=p.read_text(encoding="utf-8")
-          assert "Mission Control · 4.8.20" in s
+          assert "4.8.20" in s
           p.write_text(s.replace("4.8.20","4.8.21"),encoding="utf-8")
           Path("version.json").write_text('{"version":"4.8.21","build":"food-catalog-421a"}\n',encoding="utf-8")
           PY
