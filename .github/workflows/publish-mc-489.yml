@@ -30,16 +30,16 @@ jobs:
               removed=[x[1:] for x in h[1:] if x.startswith('-')]
               added=[x[1:] for x in h[1:] if x.startswith('+')]
               if removed:
-                  old='\\n'.join(removed); new='\\n'.join(added)
+                  old='\n'.join(removed); new='\n'.join(added)
                   if s.count(old)!=1: raise SystemExit('Patch anchor missing or ambiguous: '+h[0][:120])
                   s=s.replace(old,new,1)
               elif added:
                   anchor=h[0].split('@@',2)[-1].strip()
                   if not anchor or s.count(anchor)!=1: raise SystemExit('Insert anchor missing or ambiguous: '+h[0])
-                  s=s.replace(anchor,anchor+'\\n'+'\\n'.join(added),1)
+                  s=s.replace(anchor,anchor+'\n'+'\n'.join(added),1)
           s=s.replace('4.8.8','4.8.9')
           p.write_text(s,encoding='utf-8')
-          pathlib.Path('version.json').write_text('{"version":"4.8.9"}\\n',encoding='utf-8')
+          pathlib.Path('version.json').write_text('{"version":"4.8.9"}\n',encoding='utf-8')
           PY
       - name: Commit and remove publisher
         run: |
