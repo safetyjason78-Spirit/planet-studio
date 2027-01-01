@@ -1,0 +1,39 @@
+name: release-416
+on:
+  push:
+    paths:
+      - '.github/workflows/release-416.yml'
+permissions:
+  contents: write
+jobs:
+  patch-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Fix startup and bump version
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('index.html')
+          s=p.read_text()
+          old="collectionControls=line(field('Category',collectionCategory),field('Available shot',collectionShot))"
+          new="collectionControls=line(collectionField('Category',collectionCategory),collectionField('Available shot',collectionShot))"
+          assert old in s, 'Expected collection field call missing'
+          s=s.replace(old,new,1)
+          old2="function field(title,input){let l=textNode('label',title);l.append(input);return l}"
+          new2="function collectionField(title,input){let l=document.createElement('label');l.textContent=title;l.append(input);return l}\n"+old2
+          assert old2 in s, 'Expected helper missing'
+          s=s.replace(old2,new2,1)
+          s=s.replace('4.8.15','4.8.16')
+          p.write_text(s)
+          Path('version.json').write_text('{"version":"4.8.16"}')
+          PY
+      - name: Commit release
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add index.html version.json
+          git commit -m "Fix iPad startup and restore reconnect navigation"
+          git push
