@@ -1,0 +1,51 @@
+name: Apply Basic Shots gear fix
+on:
+  push:
+    paths:
+      - ".github/workflows/apply-basic-gear-fix.yml"
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+      - name: Patch release and self-remove
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const p = 'index.html';
+          let s = fs.readFileSync(p, 'utf8');
+          function replaceOnce(before, after, label) {
+            if (!s.includes(before)) throw new Error('Could not find ' + label);
+            s = s.replace(before, after);
+          }
+          replaceOnce(
+            "function refreshBasicGear(){const name=basicCharacter.value,items=name==='Commander Jason'?['Bare head','Helmet']:name==='Casual Jason'?['Bare head','Helmet','Battlehawks forward','Battlehawks backward']:['Bare head'];",
+            "function refreshBasicGear(){const name=basicCharacter.value,items=name==='Commander Jason'?['Bare head','Helmet']:name==='Casual Jason'?['Bare head','Battlehawks forward','Battlehawks backward']:['Bare head'];",
+            'gear selector'
+          );
+          replaceOnce(
+            "async function queueBasicAngles(motion,views){const character=basicCharacter.value,gear=basicGear.value,items=views.map",
+            "async function queueBasicAngles(motion,views){const character=basicCharacter.value,gear=basicGear.value;if(character==='Commander Jason'&&gear==='Helmet'){basicStatus.textContent='Helmet unavailable: the approved Commander Jason V2 model has no helmet asset. No shot was queued.';return}const items=views.map",
+            'queue validation'
+          );
+          replaceOnce(
+            "sceneName:'Basic '+motion.replace(' in place','')+' · '+view+' · '+character,preset:'preview'",
+            "sceneName:'Basic '+motion.replace(' in place','')+' · '+view+' · '+character+(gear==='Helmet'?' · With Helmet':gear.startsWith('Battlehawks')?' · With Battlehawks Hat'+(gear==='Battlehawks backward'?' Backward':''):''),preset:'preview'",
+            'gear shot naming'
+          );
+          if (!s.includes("const appVersion='4.8.7'")) throw new Error('Unexpected app version');
+          s = s.replaceAll('4.8.7', '4.8.8');
+          fs.writeFileSync(p, s);
+          fs.writeFileSync('version.json', '{"version":"4.8.8"}\n');
+          NODE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/apply-basic-gear-fix.yml
+          git add index.html version.json
+          git commit -m "Fix Basic Shots gear and filenames"
+          git push origin main
