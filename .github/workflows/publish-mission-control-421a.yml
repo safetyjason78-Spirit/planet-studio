@@ -1,0 +1,41 @@
+name: Publish Mission Control 4.8.21
+on:
+  push:
+    paths:
+      - .github/workflows/publish-mission-control-421a.yml
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: mission-control-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bump synchronized app version
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path("index.html")
+          s=p.read_text(encoding="utf-8")
+          assert "Mission Control · 4.8.20" in s
+          p.write_text(s.replace("4.8.20","4.8.21"),encoding="utf-8")
+          Path("version.json").write_text('{"version":"4.8.21","build":"food-catalog-421a"}\n',encoding="utf-8")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html version.json
+          git commit -m "Publish Mission Control 4.8.21 food catalog fix"
+          git push origin HEAD:main
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4
