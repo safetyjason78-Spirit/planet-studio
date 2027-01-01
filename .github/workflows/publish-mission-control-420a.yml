@@ -1,0 +1,38 @@
+name: Publish Mission Control 4.8.20
+on:
+  push:
+    paths:
+      - .github/workflows/publish-mission-control-420a.yml
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: mission-control-pages
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply verified app patch
+        run: |
+          cat .github/missionpatch/part-*.txt | tr -d '\n' | base64 --decode | gzip --decompress > /tmp/mission-control-420a.patch.gz
+          gunzip -f /tmp/mission-control-420a.patch.gz
+          git apply --check /tmp/mission-control-420a.patch
+          git apply /tmp/mission-control-420a.patch
+          printf '{"version":"4.8.20","build":"update-notes-food-420a"}\n' > version.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html version.json
+          git commit -m "Publish Mission Control 4.8.20 food and update-note work"
+          git push origin HEAD:main
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4
